@@ -9,6 +9,7 @@ const FOLDER_PATH_ID_REGEX =
   /\/drive\/(?:(?:u\/\d+|mobile)\/)?folders\/([a-zA-Z0-9_-]{10,128})(?:\/|$|\?|#)/i;
 const FILE_PATH_ID_REGEX = /\/file\/d\/([a-zA-Z0-9_-]{10,128})(?:\/|$|\?|#)/i;
 const MAX_FOLDER_PAGES = 20;
+export const DRIVE_STALL_TIMEOUT_MS = 30_000;
 
 export interface ParsedDriveTarget {
   id: string;
@@ -215,7 +216,8 @@ export async function listDriveFolderFiles(
     let url =
       `${DRIVE_API_BASE}?q=${encodeURIComponent(query)}` +
       `&fields=nextPageToken,files(id,name,mimeType,size)` +
-      `&pageSize=1000&key=${encodeURIComponent(trimmedKey)}`;
+      `&pageSize=1000&includeItemsFromAllDrives=true&supportsAllDrives=true` +
+      `&key=${encodeURIComponent(trimmedKey)}`;
     if (pageToken) {
       url += `&pageToken=${encodeURIComponent(pageToken)}`;
     }
@@ -266,7 +268,7 @@ export async function fetchDriveFileMetadata(
 ): Promise<DriveFileMetadata> {
   const trimmedKey = assertApiKey(apiKey);
 
-  const url = `${DRIVE_API_BASE}/${encodeURIComponent(fileId)}?fields=id,name,mimeType,size&key=${encodeURIComponent(trimmedKey)}`;
+  const url = `${DRIVE_API_BASE}/${encodeURIComponent(fileId)}?fields=id,name,mimeType,size&supportsAllDrives=true&key=${encodeURIComponent(trimmedKey)}`;
   const response = await fetch(url, { method: 'GET', signal });
 
   if (!response.ok) {
@@ -308,7 +310,7 @@ export async function resolveDriveResource(
     );
   }
 
-  const url = `${DRIVE_API_BASE}/${encodeURIComponent(target.id)}?fields=id,name,mimeType,size&key=${encodeURIComponent(trimmedKey)}`;
+  const url = `${DRIVE_API_BASE}/${encodeURIComponent(target.id)}?fields=id,name,mimeType,size&supportsAllDrives=true&key=${encodeURIComponent(trimmedKey)}`;
   const response = await fetch(url, { method: 'GET', signal });
 
   if (!response.ok) {
@@ -355,80 +357,150 @@ export async function resolveDriveResource(
   };
 }
 
+function createDriveAbortError(): Error {
+  if (typeof DOMException === 'function') {
+    return new DOMException('Download cancelado.', 'AbortError');
+  }
+  const err = new Error('Download cancelado.');
+  err.name = 'AbortError';
+  return err;
+}
+
+const DRIVE_TIMEOUT_MESSAGE =
+  'Tempo limite excedido ao baixar o arquivo do Google Drive. Verifique sua conexão e tente novamente.';
+
 export async function downloadDriveFile(
   fileId: string,
   apiKey: string,
   totalSize: number,
   onProgress?: (progress: DriveDownloadProgress) => void,
   signal?: AbortSignal,
+  stallTimeoutMs = DRIVE_STALL_TIMEOUT_MS,
 ): Promise<ArrayBuffer> {
   const trimmedKey = assertApiKey(apiKey);
-
-  const url = `${DRIVE_API_BASE}/${encodeURIComponent(fileId)}?alt=media&key=${encodeURIComponent(trimmedKey)}`;
-  const response = await fetch(url, { method: 'GET', signal });
-
-  if (!response.ok) {
-    throw new Error(
-      await parseDriveErrorMessage(response, 'baixar o arquivo', 'arquivo'),
-    );
+  if (signal?.aborted) {
+    throw createDriveAbortError();
   }
 
-  const contentLength = Number(response.headers.get('content-length') || 0);
-  const expectedTotal = totalSize > 0 ? totalSize : contentLength;
+  const timeoutController = new AbortController();
+  let timedOut = false;
+  let stallTimer: ReturnType<typeof setTimeout> | null = null;
 
-  if (!response.body || typeof response.body.getReader !== 'function') {
-    const buffer = await response.arrayBuffer();
-    const finalTotal = expectedTotal || buffer.byteLength;
-    onProgress?.({
-      loadedBytes: buffer.byteLength,
-      totalBytes: finalTotal,
-      percent: 100,
-    });
-    return buffer;
-  }
+  const clearStallTimer = () => {
+    if (stallTimer !== null) {
+      globalThis.clearTimeout(stallTimer);
+      stallTimer = null;
+    }
+  };
 
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let loadedBytes = 0;
+  const resetStallTimer = () => {
+    clearStallTimer();
+    stallTimer = globalThis.setTimeout(() => {
+      timedOut = true;
+      timeoutController.abort();
+    }, stallTimeoutMs);
+  };
+
+  const onCallerAbort = () => {
+    clearStallTimer();
+    timeoutController.abort();
+  };
+
+  signal?.addEventListener('abort', onCallerAbort, { once: true });
+
+  const url = `${DRIVE_API_BASE}/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true&key=${encodeURIComponent(trimmedKey)}`;
 
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value || value.byteLength === 0) continue;
-      chunks.push(value);
-      loadedBytes += value.byteLength;
+    resetStallTimer();
+    const response = await fetch(url, {
+      method: 'GET',
+      signal: timeoutController.signal,
+    });
 
-      const percent =
-        expectedTotal > 0
-          ? Math.min(99, Math.round((loadedBytes / expectedTotal) * 100))
-          : 0;
+    if (!response.ok) {
+      clearStallTimer();
+      throw new Error(
+        await parseDriveErrorMessage(response, 'baixar o arquivo', 'arquivo'),
+      );
+    }
+
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('text/html')) {
+      clearStallTimer();
+      throw new Error(
+        'O Google Drive retornou uma página HTML em vez do arquivo. Confira se o link é de um arquivo direto compartilhado como "Qualquer pessoa com o link" (Leitor).',
+      );
+    }
+
+    const contentLength = Number(response.headers.get('content-length') || 0);
+    const expectedTotal = totalSize > 0 ? totalSize : contentLength;
+
+    if (!response.body || typeof response.body.getReader !== 'function') {
+      resetStallTimer();
+      const buffer = await response.arrayBuffer();
+      clearStallTimer();
+      const finalTotal = expectedTotal || buffer.byteLength;
       onProgress?.({
-        loadedBytes,
-        totalBytes: expectedTotal,
-        percent,
+        loadedBytes: buffer.byteLength,
+        totalBytes: finalTotal,
+        percent: 100,
       });
+      return buffer;
     }
-  } finally {
+
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let loadedBytes = 0;
+
     try {
-      reader.releaseLock();
-    } catch {
-      // ignore if already released
+      while (true) {
+        resetStallTimer();
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        chunks.push(value);
+        loadedBytes += value.byteLength;
+
+        const percent =
+          expectedTotal > 0
+            ? Math.min(99, Math.round((loadedBytes / expectedTotal) * 100))
+            : 0;
+        onProgress?.({
+          loadedBytes,
+          totalBytes: expectedTotal,
+          percent,
+        });
+      }
+    } finally {
+      clearStallTimer();
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore if already released
+      }
     }
+
+    const combined = new Uint8Array(loadedBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+
+    onProgress?.({
+      loadedBytes,
+      totalBytes: expectedTotal || loadedBytes,
+      percent: 100,
+    });
+
+    return combined.buffer;
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(DRIVE_TIMEOUT_MESSAGE);
+    }
+    throw err;
+  } finally {
+    clearStallTimer();
+    signal?.removeEventListener('abort', onCallerAbort);
   }
-
-  const combined = new Uint8Array(loadedBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-
-  onProgress?.({
-    loadedBytes,
-    totalBytes: expectedTotal || loadedBytes,
-    percent: 100,
-  });
-
-  return combined.buffer;
 }

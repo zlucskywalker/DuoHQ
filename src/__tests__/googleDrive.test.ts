@@ -251,4 +251,87 @@ describe('googleDrive service', () => {
       { loadedBytes: 10, totalBytes: 10, percent: 100 },
     ]);
   });
+
+  it('includes supportsAllDrives=true in metadata, folder listing, resolve, and download URLs', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ id: 'f1', name: 'a.pdf', mimeType: 'application/pdf', size: '5' }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            files: [{ id: 'f1', name: 'a.pdf', mimeType: 'application/pdf', size: '5' }],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ id: 'f1', name: 'a.pdf', mimeType: 'application/pdf', size: '5' }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(new Uint8Array([1, 2, 3]), {
+          status: 200,
+          headers: { 'content-type': 'application/pdf', 'content-length': '3' },
+        }),
+      );
+
+    await fetchDriveFileMetadata('fileId123456', 'test-api-key');
+    await listDriveFolderFiles('folderId123456', 'test-api-key');
+    await resolveDriveResource('fileId123456', 'test-api-key');
+    await downloadDriveFile('fileId123456', 'test-api-key', 3);
+
+    expect(fetchMock.mock.calls[0][0]).toContain('supportsAllDrives=true');
+    expect(fetchMock.mock.calls[1][0]).toContain('includeItemsFromAllDrives=true');
+    expect(fetchMock.mock.calls[1][0]).toContain('supportsAllDrives=true');
+    expect(fetchMock.mock.calls[2][0]).toContain('supportsAllDrives=true');
+    expect(fetchMock.mock.calls[3][0]).toContain('supportsAllDrives=true');
+  });
+
+  it('throws clear Portuguese timeout error when Drive download stalls past stallTimeoutMs', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementationOnce(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              const err = new Error('aborted');
+              err.name = 'AbortError';
+              reject(err);
+            },
+            { once: true },
+          );
+        }),
+    );
+
+    await expect(
+      downloadDriveFile(
+        '1AbCdEfGhIjKlMnOpQrStUvWxYz012345',
+        'test-api-key',
+        1024,
+        undefined,
+        undefined,
+        50,
+      ),
+    ).rejects.toThrow(/Tempo limite excedido/);
+  });
+
+  it('rejects HTML responses from Google Drive with a clear Portuguese message', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response('<html><body>Quota exceeded or confirmation page</body></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      }),
+    );
+
+    await expect(
+      downloadDriveFile('1AbCdEfGhIjKlMnOpQrStUvWxYz012345', 'test-api-key', 1024),
+    ).rejects.toThrow(/página HTML/);
+  });
 });

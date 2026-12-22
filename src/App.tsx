@@ -529,6 +529,14 @@ export function App() {
                     </p>
                   )}
                 </div>
+                <button
+                  id="cancel-doc-load-btn"
+                  type="button"
+                  onClick={room.cancelDocumentLoad}
+                  className="h-8 px-3.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[11px] font-medium text-[#c7cdd9] transition-colors cursor-pointer"
+                >
+                  Cancelar
+                </button>
               </div>
             ) : room.role === 'host' ? (
               <DocumentSourcePicker
