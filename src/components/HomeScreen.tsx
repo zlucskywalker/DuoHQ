@@ -23,6 +23,9 @@ interface HomeScreenProps {
   initialRoomCode: string | null;
   savedUrlBookmark: DriveBookmarkTarget | null;
   isGoogleDriveConfigured: boolean;
+  firebaseConfigured: boolean;
+  firebaseMissingVars: string[];
+  firebaseConfigError: string | null;
   errorMessage: string | null;
   savedHostedRooms: SavedHostedRoom[];
   onCreateRoom: () => void;
@@ -65,12 +68,52 @@ async function copyInvite(room: SavedHostedRoom): Promise<boolean> {
   }
 }
 
+function FirebaseMissingBanner({
+  missingVars,
+  errorMessage,
+}: {
+  missingVars: string[];
+  errorMessage: string | null;
+}) {
+  return (
+    <div
+      id="firebase-config-warning"
+      role="alert"
+      className="flex items-start gap-2.5 text-xs text-[#f3c677] bg-[#e2a856]/10 border border-[#e2a856]/25 rounded-xl px-3.5 py-3 leading-relaxed"
+    >
+      <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-[#e2a856]" />
+      <div className="space-y-1 min-w-0">
+        <p className="font-medium text-[#f4d191]">
+          Firebase Realtime Database não configurado
+        </p>
+        <p className="text-[#e7cfa0]">
+          {missingVars.length > 0 ? (
+            <>
+              Defina as variáveis{' '}
+              <code className="font-mono text-[11px] break-all">
+                {missingVars.join(', ')}
+              </code>{' '}
+              no ambiente (ou nas Variables do GitHub Actions) para criar e entrar em salas em tempo real.
+            </>
+          ) : (
+            errorMessage ||
+            'Verifique VITE_FIREBASE_DATABASE_URL e as demais chaves do Firebase.'
+          )}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 export function HomeScreen({
   nickname,
   onNicknameChange,
   initialRoomCode,
   savedUrlBookmark,
   isGoogleDriveConfigured,
+  firebaseConfigured,
+  firebaseMissingVars,
+  firebaseConfigError,
   errorMessage,
   savedHostedRooms,
   onCreateRoom,
@@ -85,7 +128,7 @@ export function HomeScreen({
   const [copiedSavedCode, setCopiedSavedCode] = useState<string | null>(null);
 
   const normalizedCode = normalizeRoomCode(roomCodeInput);
-  const canJoin = isValidRoomCode(normalizedCode);
+  const canJoin = firebaseConfigured && isValidRoomCode(normalizedCode);
   const latestSaved = savedHostedRooms[0] ?? null;
 
   const handleJoinSubmit = (event: FormEvent) => {
@@ -96,19 +139,19 @@ export function HomeScreen({
 
   const handleInviteSubmit = (event: FormEvent) => {
     event.preventDefault();
-    if (!initialRoomCode || !nickname.trim()) return;
+    if (!firebaseConfigured || !initialRoomCode || !nickname.trim()) return;
     onJoinRoom(initialRoomCode);
   };
 
   const handleReopenSavedInvite = (event: FormEvent) => {
     event.preventDefault();
-    if (!initialRoomCode) return;
+    if (!firebaseConfigured || !initialRoomCode) return;
     onReopenHostRoom(initialRoomCode);
   };
 
   const handleResumeBookmarkSubmit = (event: FormEvent) => {
     event.preventDefault();
-    if (!savedUrlBookmark || !isGoogleDriveConfigured) return;
+    if (!firebaseConfigured || !savedUrlBookmark || !isGoogleDriveConfigured) return;
     onResumeFromUrl(savedUrlBookmark);
   };
 
@@ -170,7 +213,14 @@ export function HomeScreen({
                 )}
               </div>
 
-              {errorMessage && (
+              {!firebaseConfigured && (
+                <FirebaseMissingBanner
+                  missingVars={firebaseMissingVars}
+                  errorMessage={firebaseConfigError}
+                />
+              )}
+
+              {errorMessage && firebaseConfigured && (
                 <div className="text-xs text-[#fca5a5] bg-[#ef4444]/10 rounded-lg px-3.5 py-2.5 leading-relaxed">
                   {errorMessage}
                 </div>
@@ -198,7 +248,8 @@ export function HomeScreen({
               <button
                 id="reopen-host-room-btn"
                 type="submit"
-                className="w-full h-12 rounded-xl bg-[#e2a856] hover:bg-[#eab66b] active:scale-[0.99] text-[#0f1115] font-semibold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-[0_8px_24px_-8px_rgba(226,168,86,0.45)]"
+                disabled={!firebaseConfigured}
+                className="w-full h-12 rounded-xl bg-[#e2a856] hover:bg-[#eab66b] active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed text-[#0f1115] font-semibold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-[0_8px_24px_-8px_rgba(226,168,86,0.45)]"
               >
                 Voltar para a Sala
                 <ArrowRight className="h-4.5 w-4.5" strokeWidth={2.2} />
@@ -208,8 +259,9 @@ export function HomeScreen({
                 <button
                   id="join-as-guest-btn"
                   type="button"
+                  disabled={!firebaseConfigured}
                   onClick={() => onJoinRoom(savedRoom.roomCode)}
-                  className="text-xs text-[#a0a7b5] hover:text-[#e2a856] transition-colors cursor-pointer"
+                  className="text-xs text-[#a0a7b5] hover:text-[#e2a856] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
                 >
                   Entrar como convidado
                 </button>
@@ -239,7 +291,14 @@ export function HomeScreen({
                 </p>
               </div>
 
-              {errorMessage && (
+              {!firebaseConfigured && (
+                <FirebaseMissingBanner
+                  missingVars={firebaseMissingVars}
+                  errorMessage={firebaseConfigError}
+                />
+              )}
+
+              {errorMessage && firebaseConfigured && (
                 <div className="text-xs text-[#fca5a5] bg-[#ef4444]/10 rounded-lg px-3.5 py-2.5 leading-relaxed">
                   {errorMessage}
                 </div>
@@ -269,7 +328,7 @@ export function HomeScreen({
               <button
                 id="join-room-btn"
                 type="submit"
-                disabled={!nickname.trim()}
+                disabled={!firebaseConfigured || !nickname.trim()}
                 className="w-full h-12 rounded-xl bg-[#e2a856] hover:bg-[#eab66b] active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed text-[#0f1115] font-semibold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-[0_8px_24px_-8px_rgba(226,168,86,0.45)]"
               >
                 Entrar na Sala
@@ -339,6 +398,13 @@ export function HomeScreen({
               </p>
             </div>
 
+            {!firebaseConfigured && (
+              <FirebaseMissingBanner
+                missingVars={firebaseMissingVars}
+                errorMessage={firebaseConfigError}
+              />
+            )}
+
             {!isGoogleDriveConfigured && (
               <div className="flex items-start gap-2.5 text-xs text-[#f3c677] bg-[#e2a856]/10 border border-[#e2a856]/20 rounded-xl px-3.5 py-3 leading-relaxed">
                 <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-[#e2a856]" />
@@ -348,7 +414,7 @@ export function HomeScreen({
               </div>
             )}
 
-            {errorMessage && (
+            {errorMessage && firebaseConfigured && (
               <div className="text-xs text-[#fca5a5] bg-[#ef4444]/10 rounded-lg px-3.5 py-2.5 leading-relaxed">
                 {errorMessage}
               </div>
@@ -376,7 +442,7 @@ export function HomeScreen({
             <button
               id="resume-url-progress-btn"
               type="submit"
-              disabled={!isGoogleDriveConfigured}
+              disabled={!firebaseConfigured || !isGoogleDriveConfigured}
               className="w-full h-12 rounded-xl bg-[#e2a856] hover:bg-[#eab66b] active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed text-[#0f1115] font-semibold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-[0_8px_24px_-8px_rgba(226,168,86,0.45)]"
             >
               Criar sala e continuar daqui
@@ -416,7 +482,7 @@ export function HomeScreen({
           </span>
         </div>
         <span className="font-mono text-[11px] tracking-[0.14em] uppercase text-[#6d7485]">
-          Leitura P2P
+          Tempo Real
         </span>
       </header>
 
@@ -433,8 +499,8 @@ export function HomeScreen({
               </h1>
               <p className="text-base sm:text-[17px] leading-relaxed text-[#a0a7b5] max-w-md">
                 Leia HQs e livros em PDF, CBZ, CBR ou EPUB ao lado de amigos em
-                tempo real. A página só vira quando todos concordam — sem
-                servidor, direto entre dispositivos.
+                tempo real. A página só vira quando todos concordam — sincronizado
+                instantaneamente em qualquer Wi-Fi ou 4G/5G.
               </p>
             </div>
 
@@ -470,8 +536,8 @@ export function HomeScreen({
                     Pastas do Drive e playlists locais
                   </h2>
                   <p className="text-xs leading-relaxed text-[#8f96a6]">
-                    Compartilhe uma pasta inteira do Google Drive ou selecione
-                    várias edições locais enviadas uma por vez via P2P.
+                    Compartilhe uma pasta inteira do Google Drive ou sincronize
+                    edições locais salvas no aparelho de cada leitor.
                   </p>
                 </div>
               </div>
@@ -481,7 +547,14 @@ export function HomeScreen({
           {/* Coluna de ação */}
           <section className="md:col-span-6 w-full">
             <div className="bg-[#161920] border border-white/[0.08] rounded-2xl p-6 sm:p-7 shadow-[0_24px_60px_-24px_rgba(0,0,0,0.75)] space-y-6">
-              {errorMessage && (
+              {!firebaseConfigured && (
+                <FirebaseMissingBanner
+                  missingVars={firebaseMissingVars}
+                  errorMessage={firebaseConfigError}
+                />
+              )}
+
+              {errorMessage && firebaseConfigured && (
                 <div className="text-xs text-[#fca5a5] bg-[#ef4444]/10 rounded-lg px-3.5 py-2.5 leading-relaxed">
                   {errorMessage}
                 </div>
@@ -529,8 +602,9 @@ export function HomeScreen({
                     <button
                       id="resume-hosted-room-btn"
                       type="button"
+                      disabled={!firebaseConfigured}
                       onClick={() => onReopenHostRoom(latestSaved.roomCode)}
-                      className="flex-1 h-9 rounded-lg bg-[#e2a856]/18 hover:bg-[#e2a856]/28 text-[#f3c677] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      className="flex-1 h-9 rounded-lg bg-[#e2a856]/18 hover:bg-[#e2a856]/28 disabled:opacity-40 disabled:cursor-not-allowed text-[#f3c677] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                     >
                       Voltar
                       <ArrowRight className="h-3.5 w-3.5" />
@@ -574,8 +648,9 @@ export function HomeScreen({
               <button
                 id="create-room-btn"
                 type="button"
+                disabled={!firebaseConfigured}
                 onClick={onCreateRoom}
-                className="w-full h-12 rounded-xl bg-[#e2a856] hover:bg-[#eab66b] active:scale-[0.99] text-[#0f1115] font-semibold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-[0_8px_24px_-8px_rgba(226,168,86,0.45)]"
+                className="w-full h-12 rounded-xl bg-[#e2a856] hover:bg-[#eab66b] active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed text-[#0f1115] font-semibold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-[0_8px_24px_-8px_rgba(226,168,86,0.45)]"
               >
                 <Plus className="h-4.5 w-4.5" strokeWidth={2.4} />
                 Criar Sala de Leitura

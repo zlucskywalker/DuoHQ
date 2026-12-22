@@ -20,8 +20,3 @@ export function isValidRoomCode(code: string): boolean {
   const compact = normalized.replace(/-/g, '');
   return compact.length >= 4 && /^[A-Z0-9-]+$/.test(normalized);
 }
-
-export function roomCodeToHostPeerId(code: string): string {
-  const safe = normalizeRoomCode(code).toLowerCase().replace(/[^a-z0-9-]/g, '');
-  return `sala-de-leitura-v1-${safe}`;
-}

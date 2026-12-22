@@ -1,4 +1,4 @@
-import { ArrowDownToLine, ArrowUpFromLine, CloudDownload } from 'lucide-react';
+import { CloudDownload, FileText } from 'lucide-react';
 import type { TransferProgress } from '@/types/room';
 
 interface TransferOverlayProps {
@@ -15,7 +15,6 @@ export function TransferOverlay({ progress }: TransferOverlayProps) {
   if (!progress || !progress.active) return null;
 
   const isDrive = progress.source === 'drive';
-  const isSending = progress.direction === 'sending';
   const hasKnownTotal = progress.totalBytes > 0;
 
   return (
@@ -24,17 +23,11 @@ export function TransferOverlay({ progress }: TransferOverlayProps) {
         <div className="flex items-center gap-2 text-xs font-medium text-[#f4f5f8]">
           {isDrive ? (
             <CloudDownload className="h-4 w-4 text-[#e2a856] shrink-0" />
-          ) : isSending ? (
-            <ArrowUpFromLine className="h-4 w-4 text-[#e2a856] shrink-0" />
           ) : (
-            <ArrowDownToLine className="h-4 w-4 text-[#4ade80] shrink-0" />
+            <FileText className="h-4 w-4 text-[#4ade80] shrink-0" />
           )}
           <span>
-            {isDrive
-              ? 'Baixando do Google Drive...'
-              : isSending
-                ? 'Enviando via P2P...'
-                : 'Recebendo via P2P...'}
+            {isDrive ? 'Baixando do Google Drive...' : 'Abrindo arquivo local...'}
           </span>
         </div>
         <span className="font-mono text-xs text-[#e2a856]">
@@ -47,7 +40,7 @@ export function TransferOverlay({ progress }: TransferOverlayProps) {
       <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
         <div
           className={`h-full rounded-full transition-all duration-150 ${
-            isDrive || isSending ? 'bg-[#e2a856]' : 'bg-[#4ade80]'
+            isDrive ? 'bg-[#e2a856]' : 'bg-[#4ade80]'
           }`}
           style={{
             width: hasKnownTotal
@@ -63,7 +56,7 @@ export function TransferOverlay({ progress }: TransferOverlayProps) {
             ? `${formatBytes(progress.transferredBytes)} / ${formatBytes(progress.totalBytes)}`
             : formatBytes(progress.transferredBytes)}
         </span>
-        <span>{isDrive ? 'Google Drive API' : 'blocos de 64 KB'}</span>
+        <span>{isDrive ? 'Google Drive API' : 'Processamento local'}</span>
       </div>
     </div>
   );

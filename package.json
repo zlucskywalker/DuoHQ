@@ -14,11 +14,11 @@
   "dependencies": {
     "@capacitor/core": "^7.6.11",
     "epubjs": "^0.3.93",
+    "firebase": "^12.19.0",
     "jszip": "^3.10.2",
     "lucide-react": "^1.94.0",
     "node-unrar-js": "^2.0.2",
     "pdfjs-dist": "4.10.38",
-    "peerjs": "^1.5.5",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-zoom-pan-pinch": "^4.4.0"

@@ -352,7 +352,7 @@ describe('votingMachine', () => {
     state = roomStateReducer(state, {
       type: 'SET_DOCUMENT',
       document: DOC,
-      sourceType: 'local-playlist',
+      sourceType: 'local-sync',
       playlist: [{ name: 'Ed 1.pdf' }, { name: 'Ed 2.pdf' }],
       activeEditionIndex: 0,
       initialPage: 5,

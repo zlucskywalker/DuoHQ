@@ -1,5 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Bookmark, Check, CheckCircle2, Copy, Loader2, MessageSquare, RefreshCw, WifiOff, X } from 'lucide-react';
+import {
+  Bookmark,
+  Check,
+  CheckCircle2,
+  Copy,
+  FileUp,
+  FolderOpen,
+  Loader2,
+  MessageSquare,
+  RefreshCw,
+  WifiOff,
+  X,
+} from 'lucide-react';
 import { DocumentSourcePicker } from '@/components/DocumentSourcePicker';
 import { EditionDrawer } from '@/components/EditionDrawer';
 import { HomeScreen } from '@/components/HomeScreen';
@@ -16,6 +28,10 @@ import {
   syncBrowserUrl,
   type DriveBookmarkTarget,
 } from '@/utils/inviteLink';
+import { supportsDirectoryPicker } from '@/utils/playlistUtils';
+
+const ACCEPTED_LOCAL_FILES =
+  '.pdf,.cbz,.cbr,.epub,application/pdf,application/epub+zip,application/vnd.comicbook+zip,application/vnd.comicbook-rar,application/x-rar-compressed,application/octet-stream';
 
 async function copyText(text: string): Promise<boolean> {
   try {
@@ -96,6 +112,9 @@ export function App() {
   const chatToastTimerRef = useRef<number | null>(null);
   const progressToastTimerRef = useRef<number | null>(null);
   const readerRef = useRef<ReaderHandle | null>(null);
+  const guestFileInputRef = useRef<HTMLInputElement | null>(null);
+  const guestFolderInputRef = useRef<HTMLInputElement | null>(null);
+  const canPickFolder = useMemo(() => supportsDirectoryPicker(), []);
 
   const sourceType = room.roomState?.sourceType;
   const driveFolderId = room.roomState?.driveFolderId ?? null;
@@ -191,7 +210,7 @@ export function App() {
     const prevIndex = prevId ? messages.findIndex((m) => m.id === prevId) : -1;
     const newIncoming = messages
       .slice(prevIndex + 1)
-      .filter((m) => m.senderId !== room.localPeerId);
+      .filter((m) => m.senderId !== room.localUserId);
 
     if (newIncoming.length === 0) return;
 
@@ -209,7 +228,7 @@ export function App() {
       chatToastTimerRef.current = null;
       setChatToast(null);
     }, 4000);
-  }, [room.chatMessages, room.localPeerId, isChatOpen]);
+  }, [room.chatMessages, room.localUserId, isChatOpen]);
 
   useEffect(() => {
     return () => {
@@ -296,6 +315,9 @@ export function App() {
         initialRoomCode={invitedRoomCode}
         savedUrlBookmark={savedUrlBookmark}
         isGoogleDriveConfigured={room.isGoogleDriveConfigured}
+        firebaseConfigured={room.firebaseConfigStatus.configured}
+        firebaseMissingVars={room.firebaseConfigStatus.missingVars}
+        firebaseConfigError={room.firebaseConfigStatus.errorMessage}
         errorMessage={room.errorMessage}
         savedHostedRooms={room.savedHostedRooms}
         onCreateRoom={room.createRoom}
@@ -317,7 +339,13 @@ export function App() {
 
   const participants = room.roomState?.participants ?? [];
   const readingMode = room.roomState?.readingMode ?? 'page';
-  const chatDisabled = room.role === 'guest' && room.connectionStatus !== 'connected';
+  const chatDisabled = room.connectionStatus === 'error';
+  const waitingForLocalSyncFile =
+    room.role === 'guest' &&
+    room.connectionStatus === 'connected' &&
+    !room.activeDocument &&
+    sourceType === 'local-sync' &&
+    Boolean(room.roomState?.activeDocument);
 
   return (
     <div className="relative h-dvh w-screen bg-[#0f1115] overflow-hidden">
@@ -326,11 +354,11 @@ export function App() {
         roomCode={room.roomCode}
         role={room.role}
         connectionStatus={room.connectionStatus}
-        diagnostics={room.diagnostics}
+        connectionInfo={room.connectionInfo}
         participants={participants}
         readingMode={readingMode}
         hasDocument={Boolean(room.activeDocument)}
-        documentName={room.activeDocument?.name}
+        documentName={room.activeDocument?.name ?? room.roomState?.activeDocument?.name}
         playlistLength={playlist.length}
         activeEditionIndex={activeEditionIndex}
         isEditionsOpen={isEditionsOpen}
@@ -436,7 +464,7 @@ export function App() {
                     ? 'Sua sala está aberta'
                     : room.connectionStatus === 'error'
                       ? 'Falha na conexão'
-                      : room.diagnostics.phaseLabel
+                      : room.connectionInfo.phaseLabel
                   : room.connectionStatus === 'connected'
                     ? 'Sala conectada'
                     : room.connectionStatus === 'error'
@@ -449,42 +477,24 @@ export function App() {
               <p className="text-xs text-[#8f96a6] break-all">{inviteUrl}</p>
             </div>
 
-            {room.role === 'host' && room.hostIdInUse && (
-              <div className="rounded-xl bg-[#2a1f14] border border-[#e2a856]/35 px-4 py-3 space-y-2.5 text-xs text-[#f3c677]">
+            {room.role === 'host' && room.connectionStatus === 'error' && (
+              <div className="rounded-xl bg-[#2a1517] border border-[#ef4444]/30 px-4 py-3 space-y-2.5 text-xs text-[#fca5a5]">
                 <p className="leading-relaxed">
-                  Esta sala já está ativa em outra aba ou dispositivo.
+                  {room.errorMessage ||
+                    room.connectionInfo.lastError ||
+                    'Não foi possível conectar ao Firebase Realtime Database.'}
                 </p>
                 <button
-                  id="switch-to-guest-btn"
+                  id="retry-connection-btn"
                   type="button"
-                  onClick={room.switchToGuestRoom}
-                  className="w-full h-9 rounded-lg bg-[#e2a856] hover:bg-[#eab66b] text-[#0f1115] font-semibold text-xs transition-colors cursor-pointer"
+                  onClick={room.retryConnection}
+                  className="w-full h-9 rounded-lg bg-[#e2a856] hover:bg-[#eab66b] text-[#0f1115] font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                 >
-                  Entrar como convidado nesta sala
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Tentar reconectar
                 </button>
               </div>
             )}
-
-            {room.role === 'host' &&
-              room.connectionStatus === 'error' &&
-              !room.hostIdInUse && (
-                <div className="rounded-xl bg-[#2a1517] border border-[#ef4444]/30 px-4 py-3 space-y-2.5 text-xs text-[#fca5a5]">
-                  <p className="leading-relaxed">
-                    {room.errorMessage ||
-                      room.diagnostics.lastError ||
-                      'Não foi possível conectar ao servidor P2P.'}
-                  </p>
-                  <button
-                    id="retry-connection-btn"
-                    type="button"
-                    onClick={room.retryConnection}
-                    className="w-full h-9 rounded-lg bg-[#e2a856] hover:bg-[#eab66b] text-[#0f1115] font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" />
-                    Tentar reconectar
-                  </button>
-                </div>
-              )}
 
             <button
               id="lobby-copy-invite-btn"
@@ -528,12 +538,14 @@ export function App() {
                 </div>
                 <div className="space-y-1.5">
                   <p className="text-sm font-medium text-[#fca5a5]">
-                    Não foi possível conectar ao Host
+                    {room.roomNotFound
+                      ? 'Sala não encontrada'
+                      : 'Não foi possível conectar'}
                   </p>
                   <p className="text-xs text-[#a0a7b5] leading-relaxed">
                     {room.errorMessage ||
-                      room.diagnostics.lastError ||
-                      'Host offline ou rede bloqueando P2P (ICE failed).'}
+                      room.connectionInfo.lastError ||
+                      'Verifique sua conexão ou tente novamente.'}
                   </p>
                 </div>
                 <button
@@ -551,21 +563,97 @@ export function App() {
                   onClick={room.claimHostRoom}
                   className="w-full h-10 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] text-[#e8eaef] text-xs font-medium transition-colors cursor-pointer"
                 >
-                  Assumir como Host desta sala
+                  Criar esta sala como Host
                 </button>
+              </div>
+            ) : waitingForLocalSyncFile ? (
+              <div id="guest-local-sync-card" className="py-2 text-center space-y-3.5">
+                <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4ade80]">
+                  <CheckCircle2 className="h-4 w-4" />
+                  Sincronizado com a sala
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs text-[#8f96a6]">
+                    O Host selecionou um arquivo local
+                    {playlist.length > 1
+                      ? ` (Ed. ${activeEditionIndex + 1}/${playlist.length})`
+                      : ''}
+                    :
+                  </p>
+                  <p className="text-sm font-medium text-[#f4f5f8] break-words">
+                    {room.roomState?.activeDocument?.name}
+                  </p>
+                </div>
+                <input
+                  ref={guestFileInputRef}
+                  id="guest-local-files-input"
+                  type="file"
+                  multiple
+                  accept={ACCEPTED_LOCAL_FILES}
+                  className="hidden"
+                  onChange={(e) => {
+                    const files = e.target.files;
+                    if (files && files.length > 0) {
+                      void room.selectLocalFiles(Array.from(files));
+                    }
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  id="guest-pick-local-file-btn"
+                  type="button"
+                  onClick={() => guestFileInputRef.current?.click()}
+                  className="w-full h-11 rounded-xl bg-[#e2a856] hover:bg-[#eab66b] text-[#0f1115] font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <FileUp className="h-4 w-4" />
+                  Abrir arquivo(s) no dispositivo
+                </button>
+                {canPickFolder && (
+                  <>
+                    <input
+                      ref={guestFolderInputRef}
+                      id="guest-local-folder-input"
+                      type="file"
+                      multiple
+                      className="hidden"
+                      {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+                      onChange={(e) => {
+                        const files = e.target.files;
+                        if (files && files.length > 0) {
+                          void room.selectLocalFiles(Array.from(files));
+                        }
+                        e.target.value = '';
+                      }}
+                    />
+                    <button
+                      id="guest-pick-local-folder-btn"
+                      type="button"
+                      onClick={() => guestFolderInputRef.current?.click()}
+                      className="w-full h-10 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] text-xs font-medium text-[#e8eaef] flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <FolderOpen className="h-4 w-4 text-[#e2a856]" />
+                      Abrir pasta local
+                    </button>
+                  </>
+                )}
+                <p className="text-[11px] text-[#8f96a6] leading-relaxed">
+                  Abra o mesmo arquivo no seu aparelho para acompanhar a página atual
+                  ({currentPage}). Para carregamento automático, o Host pode usar um
+                  link do Google Drive.
+                </p>
               </div>
             ) : room.connectionStatus === 'connected' ? (
               <div className="py-4 text-center space-y-2.5">
                 <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4ade80]">
                   <CheckCircle2 className="h-4 w-4" />
-                  Conectado ao Host
+                  Conectado em tempo real
                 </div>
                 <p className="text-sm text-[#e8eaef]">
                   Aguardando o Host escolher o arquivo
                 </p>
                 <p className="text-xs text-[#8f96a6]">
-                  Arquivos locais chegam via P2P (blocos de 64 KB); links do
-                  Google Drive são baixados direto em paralelo.
+                  Links do Google Drive abrem automaticamente em paralelo; arquivos
+                  locais pedem o mesmo arquivo no seu dispositivo.
                 </p>
               </div>
             ) : (
@@ -573,22 +661,12 @@ export function App() {
                 <Loader2 className="h-5 w-5 text-[#e2a856] animate-spin mx-auto" />
                 <div className="space-y-1.5">
                   <p id="guest-phase-label" className="text-sm text-[#e8eaef]">
-                    {room.diagnostics.phaseLabel}
+                    {room.connectionInfo.phaseLabel}
                   </p>
                   <p className="text-xs text-[#8f96a6]">
-                    Aguardando resposta direta (WebRTC / {room.diagnostics.iceTransportMode}).
+                    Sincronizando via Firebase Realtime Database.
                   </p>
                 </div>
-                {room.hostUnavailable && (
-                  <button
-                    id="claim-host-btn"
-                    type="button"
-                    onClick={room.claimHostRoom}
-                    className="w-full h-10 rounded-xl bg-[#e2a856]/18 hover:bg-[#e2a856]/28 text-[#f3c677] text-xs font-semibold transition-colors cursor-pointer"
-                  >
-                    Assumir como Host desta sala
-                  </button>
-                )}
               </div>
             )}
 
@@ -597,7 +675,7 @@ export function App() {
                 {participants.length || 1}{' '}
                 {(participants.length || 1) === 1 ? 'participante' : 'participantes'}
               </span>
-              <span>Sincronização P2P</span>
+              <span>Tempo real</span>
             </div>
           </div>
         </main>
@@ -704,11 +782,11 @@ export function App() {
         onClose={() => setIsEditionsOpen(false)}
       />
 
-      {/* Chat em tempo real (efêmero, apenas em memória) */}
+      {/* Chat em tempo real (sincronizado via Firebase) */}
       <RoomChat
         open={isChatOpen}
         messages={room.chatMessages}
-        localPeerId={room.localPeerId}
+        localPeerId={room.localUserId}
         disabled={chatDisabled}
         onSend={room.sendChatMessage}
         onClose={() => setIsChatOpen(false)}

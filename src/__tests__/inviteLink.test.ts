@@ -9,7 +9,6 @@ import {
   generateRoomCode,
   isValidRoomCode,
   normalizeRoomCode,
-  roomCodeToHostPeerId,
 } from '@/utils/roomCode';
 
 describe('roomCode and inviteLink', () => {
@@ -20,9 +19,6 @@ describe('roomCode and inviteLink', () => {
     expect(normalizeRoomCode('  duo 4821! ')).toBe('DUO-4821');
     expect(normalizeRoomCode('Duo-4821')).toBe('DUO-4821');
     expect(isValidRoomCode('AB')).toBe(false);
-    expect(roomCodeToHostPeerId('DUO-4821')).toBe(
-      'sala-de-leitura-v1-duo-4821',
-    );
   });
 
   it('prefers VITE_PUBLIC_URL and includes optional Drive folder/file params in invite URLs', () => {

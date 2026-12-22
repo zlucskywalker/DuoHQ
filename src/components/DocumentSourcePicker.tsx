@@ -102,7 +102,7 @@ export function DocumentSourcePicker({
         </button>
       </div>
 
-      {/* Aba: Arquivo(s) ou pasta local via P2P */}
+      {/* Aba: Arquivo(s) ou pasta local sincronizada por metadados */}
       {sourceTab === 'device' && (
         <div className="space-y-2.5">
           <input
@@ -164,7 +164,7 @@ export function DocumentSourcePicker({
           )}
 
           <p className="text-[11px] text-[#8f96a6] leading-relaxed text-center pt-0.5">
-            Aceita .pdf, .cbz, .cbr e .epub. Apenas a edição aberta é enviada via P2P.
+            Aceita .pdf, .cbz, .cbr e .epub. Os arquivos ficam no seu aparelho; o convidado abre a mesma edição para sincronizar.
           </p>
         </div>
       )}
@@ -179,7 +179,7 @@ export function DocumentSourcePicker({
             >
               <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-[#e2a856]" />
               <span>
-                A chave da Google Drive API (<code className="font-mono text-[11px]">VITE_GOOGLE_DRIVE_API_KEY</code>) não está configurada neste ambiente. Você ainda pode usar normalmente a aba <strong>Arquivo do dispositivo</strong> (P2P).
+                A chave da Google Drive API (<code className="font-mono text-[11px]">VITE_GOOGLE_DRIVE_API_KEY</code>) não está configurada neste ambiente. Você ainda pode usar normalmente a aba <strong>Arquivo do dispositivo</strong>.
               </span>
             </div>
           )}

@@ -41,7 +41,7 @@ export default defineConfig({
         name: 'Sala de Leitura',
         short_name: 'Sala de Leitura',
         description:
-          'Leitura simultânea de HQs e livros (PDF, CBZ e EPUB) com amigos em tempo real via P2P',
+          'Leitura simultânea de HQs e livros (PDF, CBZ, CBR e EPUB) com amigos em tempo real',
         start_url: './',
         scope: './',
         display: 'standalone',

@@ -6,9 +6,9 @@ export type VoteDirection = 'next' | 'prev';
 
 export type DocumentFormat = 'pdf' | 'cbz' | 'cbr' | 'epub';
 
-export type DocumentSource = 'p2p' | 'drive';
+export type DocumentSource = 'local' | 'drive';
 
-export type RoomSourceType = 'drive-folder' | 'drive-file' | 'local-playlist';
+export type RoomSourceType = 'drive-folder' | 'drive-file' | 'local-sync';
 
 export type ParticipantDocumentStatus = 'ready' | 'downloading';
 
@@ -19,36 +19,10 @@ export type ConnectionStatus =
   | 'reconnecting'
   | 'error';
 
-export type SignalingState =
-  | 'idle'
-  | 'connecting'
-  | 'open'
-  | 'disconnected'
-  | 'error';
-
-export type IceState =
-  | 'idle'
-  | 'new'
-  | 'checking'
-  | 'connected'
-  | 'completed'
-  | 'disconnected'
-  | 'failed'
-  | 'closed';
-
-export type MeteredTurnStatus =
-  | 'idle'
-  | 'loading'
-  | 'loaded'
-  | 'fallback'
-  | 'not-configured';
-
-export interface ConnectionDiagnostics {
-  localPeerId: string;
-  signalingState: SignalingState;
-  iceState: IceState;
-  iceTransportMode: 'STUN' | 'STUN + TURN';
-  meteredTurnStatus: MeteredTurnStatus;
+export interface FirebaseConnectionState {
+  localUserId: string;
+  connected: boolean;
+  databaseConfigured: boolean;
   phaseLabel: string;
   lastError: string | null;
 }
@@ -79,22 +53,48 @@ export interface ActiveDocumentMeta {
   driveFileId?: string;
 }
 
-export interface DriveDocumentPayload {
-  docId: string;
-  fileId: string;
-  fileName: string;
-  mimeType: string;
-  size: number;
-  totalPages: number;
-  currentPage: number;
-}
-
 export interface ChatMessage {
   id: string;
   senderId: string;
   senderNickname: string;
   text: string;
   timestamp: number;
+}
+
+export interface FirebaseRoomSource {
+  type: RoomSourceType;
+  driveFolderId?: string;
+  driveFolderName?: string;
+  driveFileId?: string;
+  docId?: string;
+  fileName?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  totalPages?: number;
+  playlist?: PlaylistItem[];
+}
+
+export interface FirebaseParticipantRecord {
+  name: string;
+  isHost: boolean;
+  ready: boolean;
+  vote?: VoteDirection | null;
+  joinedAt: number;
+}
+
+export interface FirebaseRoomRecord {
+  hostId: string;
+  createdAt: number;
+  updatedAt: number;
+  mode: ReadingMode;
+  currentPage: number;
+  totalPages?: number;
+  activeEditionIndex: number;
+  turnEpoch?: number;
+  lastTurnDirection?: VoteDirection | null;
+  source?: FirebaseRoomSource | null;
+  participants?: Record<string, FirebaseParticipantRecord>;
+  messages?: Record<string, ChatMessage>;
 }
 
 export interface SharedRoomState {
@@ -134,97 +134,9 @@ export interface VotingSummary {
 export interface TransferProgress {
   active: boolean;
   direction: 'sending' | 'receiving';
-  source?: 'p2p' | 'drive';
+  source?: 'drive' | 'local';
   fileName: string;
   transferredBytes: number;
   totalBytes: number;
   percent: number;
-  peerLabel?: string;
 }
-
-export type P2PMessage =
-  | {
-      type: 'JOIN_REQUEST';
-      peerId: string;
-      nickname: string;
-    }
-  | {
-      type: 'ROOM_STATE';
-      state: SharedRoomState;
-    }
-  | {
-      type: 'hello';
-      peerId: string;
-      nickname: string;
-    }
-  | {
-      type: 'state-sync';
-      state: SharedRoomState;
-    }
-  | {
-      type: 'toggle-vote';
-      peerId: string;
-      direction: VoteDirection;
-    }
-  | {
-      type: 'clear-vote';
-      peerId: string;
-    }
-  | {
-      type: 'set-mode';
-      peerId: string;
-      mode: ReadingMode;
-    }
-  | {
-      type: 'jump-to-page';
-      peerId: string;
-      page: number;
-    }
-  | {
-      type: 'request-file';
-      peerId: string;
-      docId: string;
-    }
-  | {
-      type: 'file-meta';
-      doc: ActiveDocumentMeta;
-      totalChunks: number;
-      chunkSize: number;
-    }
-  | {
-      type: 'file-chunk';
-      docId: string;
-      index: number;
-      data: ArrayBuffer | Uint8Array;
-    }
-  | {
-      type: 'file-complete';
-      docId: string;
-    }
-  | ({
-      type: 'DOCUMENT_FROM_DRIVE';
-    } & DriveDocumentPayload)
-  | {
-      type: 'document-status';
-      peerId: string;
-      docId: string;
-      status: ParticipantDocumentStatus;
-    }
-  | {
-      type: 'chat-send';
-      peerId: string;
-      nickname: string;
-      text: string;
-    }
-  | {
-      type: 'chat-message';
-      message: ChatMessage;
-    }
-  | {
-      type: 'ping';
-      timestamp: number;
-    }
-  | {
-      type: 'pong';
-      timestamp: number;
-    };

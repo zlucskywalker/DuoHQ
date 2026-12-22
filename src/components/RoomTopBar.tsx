@@ -16,8 +16,8 @@ import {
   Users,
 } from 'lucide-react';
 import type {
-  ConnectionDiagnostics,
   ConnectionStatus,
+  FirebaseConnectionState,
   Participant,
   ReadingMode,
   RoomRole,
@@ -28,7 +28,7 @@ interface RoomTopBarProps {
   roomCode: string;
   role: RoomRole;
   connectionStatus: ConnectionStatus;
-  diagnostics: ConnectionDiagnostics;
+  connectionInfo: FirebaseConnectionState;
   participants: Participant[];
   readingMode: ReadingMode;
   hasDocument: boolean;
@@ -58,12 +58,12 @@ const STATUS_DOT: Record<ConnectionStatus, string> = {
   idle: 'bg-[#6d7485]',
   connecting: 'bg-[#e2a856] animate-pulse',
   connected: 'bg-[#4ade80]',
-  reconnecting: 'bg-[#f59e0b] animate-pulse',
+  reconnecting: 'bg-[#e2a856] animate-pulse',
   error: 'bg-[#ef4444]',
 };
 
 const STATUS_LABEL: Record<ConnectionStatus, string> = {
-  idle: 'Desconectado',
+  idle: 'Offline',
   connecting: 'Conectando...',
   connected: 'Conectado',
   reconnecting: 'Reconectando...',
@@ -75,7 +75,7 @@ export function RoomTopBar({
   roomCode,
   role,
   connectionStatus,
-  diagnostics,
+  connectionInfo,
   participants,
   readingMode,
   hasDocument,
@@ -103,7 +103,7 @@ export function RoomTopBar({
   const [copied, setCopied] = useState(false);
   const [showPeers, setShowPeers] = useState(false);
 
-  const handleCopyClick = async () => {
+  const handleCopy = async () => {
     const ok = await onCopyInvite();
     if (ok) {
       setCopied(true);
@@ -113,15 +113,15 @@ export function RoomTopBar({
 
   return (
     <header
-      className={`fixed top-0 inset-x-0 z-40 transition-all duration-200 safe-top ${
+      className={`fixed top-0 inset-x-0 z-40 transition-all duration-200 safe-top safe-x ${
         visible
           ? 'opacity-100 translate-y-0 pointer-events-auto'
           : 'opacity-0 -translate-y-full pointer-events-none'
       }`}
     >
-      <div className="backdrop-blur-md bg-[#0f1115]/88 border-b border-white/[0.08] px-2.5 sm:px-4 h-14 flex items-center justify-between gap-1.5 sm:gap-2 safe-x">
-        {/* Esquerda: Voltar + Convidar + Edições */}
-        <div className="flex items-center gap-1 sm:gap-2 min-w-0">
+      <div className="backdrop-blur-md bg-[#0f1115]/88 border-b border-white/[0.08] px-2.5 sm:px-4 h-14 flex items-center justify-between gap-1.5 sm:gap-2">
+        {/* Esquerda: Sair + Código da sala + Botão de Edições */}
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
           <button
             id="leave-room-btn"
             type="button"
@@ -135,7 +135,7 @@ export function RoomTopBar({
           <button
             id="copy-invite-topbar-btn"
             type="button"
-            onClick={() => void handleCopyClick()}
+            onClick={() => void handleCopy()}
             title="Convidar para sala"
             aria-label="Convidar para sala"
             className="h-9 px-2 sm:px-3 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] text-xs font-mono text-[#e8eaef] flex items-center gap-1.5 sm:gap-2 transition-colors cursor-pointer shrink-0"
@@ -328,7 +328,7 @@ export function RoomTopBar({
                       Tela ativa
                     </>
                   ) : (
-                    <span>WebRTC P2P</span>
+                    <span>Tempo real</span>
                   )}
                 </span>
               </div>
@@ -344,7 +344,7 @@ export function RoomTopBar({
                     <div className="flex items-center gap-1.5 shrink-0">
                       {p.documentStatus === 'downloading' && (
                         <span className="px-1.5 py-0.5 rounded bg-[#e2a856]/15 text-[#e2a856] text-[10px] font-medium">
-                          Baixando...
+                          Preparando...
                         </span>
                       )}
                       <span className="text-[10px] font-mono text-[#8f96a6]">
@@ -356,12 +356,12 @@ export function RoomTopBar({
               </div>
 
               <div
-                id="p2p-diagnostics-panel"
+                id="firebase-status-panel"
                 className="pt-2.5 border-t border-white/[0.08] space-y-1.5 text-[11px]"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#8f96a6]">
-                    Diagnóstico P2P
+                    Firebase Realtime DB
                   </span>
                   <button
                     id="popover-reconnect-btn"
@@ -375,71 +375,34 @@ export function RoomTopBar({
                 </div>
 
                 <div className="grid grid-cols-[auto_1fr] gap-x-2.5 gap-y-1 font-mono text-[10px]">
-                  <span className="text-[#6d7485]">Peer local</span>
-                  <span
-                    className="text-[#c7cdd9] truncate text-right"
-                    title={diagnostics.localPeerId}
-                  >
-                    {diagnostics.localPeerId || '—'}
-                  </span>
-
-                  <span className="text-[#6d7485]">Signaling</span>
-                  <span className="text-[#c7cdd9] text-right">
-                    {diagnostics.signalingState}
-                  </span>
-
-                  <span className="text-[#6d7485]">ICE</span>
-                  <span className="text-right">
-                    <span
-                      className={`inline-block px-1.5 py-0.5 rounded ${
-                        diagnostics.iceState === 'connected' ||
-                        diagnostics.iceState === 'completed'
-                          ? 'bg-[#4ade80]/15 text-[#4ade80]'
-                          : diagnostics.iceState === 'failed' ||
-                              diagnostics.iceState === 'disconnected'
-                            ? 'bg-[#ef4444]/15 text-[#fca5a5]'
-                            : diagnostics.iceState === 'checking' ||
-                                diagnostics.iceState === 'new'
-                              ? 'bg-[#e2a856]/15 text-[#e2a856]'
-                              : 'bg-white/[0.06] text-[#a0a7b5]'
-                      }`}
-                    >
-                      {diagnostics.iceState}
-                    </span>
-                  </span>
-
-                  <span className="text-[#6d7485]">TURN Metered</span>
+                  <span className="text-[#6d7485]">Status</span>
                   <span
                     className={`text-right ${
-                      diagnostics.meteredTurnStatus === 'loaded'
+                      connectionInfo.connected
                         ? 'text-[#4ade80]'
-                        : diagnostics.meteredTurnStatus === 'loading'
-                          ? 'text-[#e2a856]'
-                          : diagnostics.meteredTurnStatus === 'fallback'
-                            ? 'text-[#fca5a5]'
-                            : 'text-[#8f96a6]'
+                        : connectionStatus === 'error'
+                          ? 'text-[#fca5a5]'
+                          : 'text-[#e2a856]'
                     }`}
                   >
-                    {diagnostics.meteredTurnStatus === 'loaded'
-                      ? 'Carregado (STUN + TURN)'
-                      : diagnostics.meteredTurnStatus === 'loading'
-                        ? 'Obtendo...'
-                        : diagnostics.meteredTurnStatus === 'fallback'
-                          ? 'Falhou (fallback STUN)'
-                          : diagnostics.meteredTurnStatus === 'not-configured'
-                            ? diagnostics.iceTransportMode === 'STUN + TURN'
-                              ? 'JSON estático'
-                              : 'Não configurado (STUN)'
-                            : '—'}
+                    {connectionInfo.phaseLabel}
+                  </span>
+
+                  <span className="text-[#6d7485]">ID local</span>
+                  <span
+                    className="text-[#c7cdd9] truncate text-right"
+                    title={connectionInfo.localUserId}
+                  >
+                    {connectionInfo.localUserId || '—'}
                   </span>
 
                   <span className="text-[#6d7485]">Último erro</span>
                   <span
                     className={`text-right break-words ${
-                      diagnostics.lastError ? 'text-[#fca5a5]' : 'text-[#8f96a6]'
+                      connectionInfo.lastError ? 'text-[#fca5a5]' : 'text-[#8f96a6]'
                     }`}
                   >
-                    {diagnostics.lastError ?? 'Nenhum'}
+                    {connectionInfo.lastError ?? 'Nenhum'}
                   </span>
                 </div>
               </div>

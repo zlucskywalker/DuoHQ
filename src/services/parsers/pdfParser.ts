@@ -49,7 +49,7 @@ export async function parsePdfBuffer(
   buffer: ArrayBuffer,
   meta: { id: string; name: string; sizeBytes: number },
 ): Promise<ParsedDocument> {
-  // Copia o buffer para evitar detach do ArrayBuffer original mantido pelo Host para envio P2P
+  // Copia o buffer para evitar detach do ArrayBuffer original mantido em memória
   const data = new Uint8Array(buffer.slice(0));
   const loadingTask = pdfjsLib.getDocument({
     data,
