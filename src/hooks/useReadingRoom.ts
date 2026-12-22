@@ -1152,7 +1152,7 @@ export function useReadingRoom() {
       teardownRoom();
 
       const safeNickname =
-        nickname.trim() || (nextRole === 'host' ? 'Host' : 'Convidado');
+        nickname.trim() || (nextRole === 'host' ? 'Proprietário' : 'Convidado');
       const localUserId = localUserIdRef.current;
 
       roleRef.current = nextRole;
@@ -1316,7 +1316,7 @@ export function useReadingRoom() {
                 }
                 if (roleRef.current === 'guest') {
                   setDocumentError(
-                    'O Host não conseguiu concluir o envio do arquivo. Peça para enviar novamente.',
+                    'O Proprietário não conseguiu concluir o envio do arquivo. Peça para enviar novamente.',
                   );
                 }
                 return;

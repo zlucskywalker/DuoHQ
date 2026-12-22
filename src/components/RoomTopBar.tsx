@@ -348,7 +348,7 @@ export function RoomTopBar({
                         </span>
                       )}
                       <span className="text-[10px] font-mono text-[#8f96a6]">
-                        {p.isHost ? 'HOST' : 'LEITOR'}
+                        {p.isHost ? 'PROPRIETÁRIO' : 'LEITOR'}
                       </span>
                     </div>
                   </div>

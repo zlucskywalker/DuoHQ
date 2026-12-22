@@ -291,7 +291,7 @@ export function firebaseRoomToSharedState(
 
   const participants: Participant[] = participantEntries.map(([id, p]) => ({
     id,
-    nickname: (p.name || (p.isHost ? 'Host' : 'Leitor')).trim(),
+    nickname: (p.name || (p.isHost ? 'Proprietário' : 'Leitor')).trim(),
     isHost: Boolean(p.isHost || id === record.hostId),
     documentStatus: p.ready === false ? 'downloading' : 'ready',
     connectedAt: p.joinedAt ?? record.createdAt ?? 0,
@@ -437,7 +437,7 @@ export class FirebaseRoomSession {
   constructor(options: FirebaseRoomSessionOptions) {
     this.roomCode = normalizeRoomCode(options.roomCode);
     this.role = options.role;
-    this.nickname = options.nickname.trim() || (options.role === 'host' ? 'Host' : 'Leitor');
+    this.nickname = options.nickname.trim() || (options.role === 'host' ? 'Proprietário' : 'Leitor');
     this.localUserId = options.localUserId;
     this.callbacks = options.callbacks;
     this.connectionInfo = {
@@ -704,7 +704,7 @@ export class FirebaseRoomSession {
       } else {
         if (!snapshot.exists()) {
           this.clearTimeoutTimer();
-          const msg = `Sala ${this.roomCode} não encontrada. Verifique o código ou aguarde o Host abri-la.`;
+          const msg = `Sala ${this.roomCode} não encontrada. Verifique o código ou aguarde o Proprietário abri-la.`;
           this.emitConnectionInfo({
             connected: false,
             phaseLabel: 'Sala não encontrada',

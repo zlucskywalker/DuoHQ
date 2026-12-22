@@ -371,7 +371,7 @@ export async function downloadRoomFile(
         const snap = await withChunkRetry(() => get(chunkRef), signal);
         if (!snap.exists() || typeof snap.val() !== 'string') {
           throw new Error(
-            'O arquivo da sala não está mais disponível para download. Peça ao Host para reenviar o arquivo.',
+            'O arquivo da sala não está mais disponível para download. Peça ao Proprietário para reenviar o arquivo.',
           );
         }
         decoded = base64ToUint8Array(snap.val() as string);

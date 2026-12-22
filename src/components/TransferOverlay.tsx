@@ -24,7 +24,7 @@ export function TransferOverlay({ progress }: TransferOverlayProps) {
     : isFirebase
       ? isSending
         ? 'Enviando arquivo para a sala...'
-        : 'Baixando arquivo do Host...'
+        : 'Baixando arquivo do Proprietário...'
       : 'Abrindo arquivo local...';
 
   const sourceLabel = isDrive

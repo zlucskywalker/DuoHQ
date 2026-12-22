@@ -107,7 +107,7 @@ export function EditionDrawer({
 
       {!isHost && (
         <p className="px-4 pt-2.5 text-[11px] text-[#8f96a6] shrink-0">
-          Somente o Host pode trocar a edição ativa da sala.
+          Somente o Proprietário pode trocar a edição ativa da sala.
         </p>
       )}
 

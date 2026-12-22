@@ -515,7 +515,7 @@ export function App() {
                   <p className="text-xs text-[#e8eaef]">
                     {room.transferProgress?.source === 'firebase' &&
                     room.transferProgress.direction === 'receiving'
-                      ? 'Baixando arquivo do Host...'
+                      ? 'Baixando arquivo do Proprietário...'
                       : room.transferProgress?.source === 'drive'
                         ? 'Baixando do Google Drive...'
                         : 'Processando páginas localmente...'}
@@ -577,7 +577,7 @@ export function App() {
                   onClick={room.claimHostRoom}
                   className="w-full h-10 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] text-[#e8eaef] text-xs font-medium transition-colors cursor-pointer"
                 >
-                  Criar esta sala como Host
+                  Criar esta sala como Proprietário
                 </button>
               </div>
             ) : guestActiveDoc ? (
@@ -605,7 +605,7 @@ export function App() {
                   <Loader2 className="h-6 w-6 text-[#e2a856] animate-spin mx-auto" />
                   <div className="space-y-1.5">
                     <p className="text-sm font-medium text-[#f4f5f8]">
-                      Host enviando arquivo para a sala...
+                      Proprietário enviando arquivo para a sala...
                     </p>
                     <p className="text-xs text-[#e2a856] break-words px-2">
                       {guestActiveDoc.name}
@@ -625,7 +625,7 @@ export function App() {
                     Envio do arquivo interrompido
                   </p>
                   <p className="text-xs text-[#a0a7b5] leading-relaxed">
-                    Peça ao Host para selecionar ou reenviar o arquivo{' '}
+                    Peça ao Proprietário para selecionar ou reenviar o arquivo{' '}
                     <strong className="text-[#e8eaef] font-medium">
                       {guestActiveDoc.name}
                     </strong>
@@ -652,10 +652,10 @@ export function App() {
                   Conectado em tempo real
                 </div>
                 <p className="text-sm text-[#e8eaef]">
-                  Aguardando o Host escolher o arquivo
+                  Aguardando o Proprietário escolher o arquivo
                 </p>
                 <p className="text-xs text-[#8f96a6]">
-                  Assim que o Host selecionar um arquivo do dispositivo ou link do Google Drive, ele abrirá automaticamente aqui.
+                  Assim que o Proprietário selecionar um arquivo do dispositivo ou link do Google Drive, ele abrirá automaticamente aqui.
                 </p>
               </div>
             ) : (

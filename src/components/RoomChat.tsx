@@ -135,7 +135,7 @@ export function RoomChat({
           disabled={disabled}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder={disabled ? 'Conectando ao Host...' : 'Escrever mensagem...'}
+          placeholder={disabled ? 'Conectando ao Proprietário...' : 'Escrever mensagem...'}
           autoComplete="off"
           className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-[#0f1115] border border-white/[0.1] text-xs text-[#f4f5f8] placeholder:text-[#5c6373] focus:outline-none focus:border-[#e2a856]/70 focus:ring-2 focus:ring-[#e2a856]/15 disabled:opacity-50 transition-all"
         />

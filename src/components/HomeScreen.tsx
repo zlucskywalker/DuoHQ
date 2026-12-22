@@ -546,7 +546,7 @@ export function HomeScreen({
                     Pastas do Drive e playlists locais
                   </h2>
                   <p className="text-xs leading-relaxed text-[#8f96a6]">
-                    Abra arquivos do dispositivo ou uma pasta inteira do Google Drive — o Host envia automaticamente para todos na sala.
+                    Abra arquivos do dispositivo ou uma pasta inteira do Google Drive — o Proprietário envia automaticamente para todos na sala.
                   </p>
                 </div>
               </div>
