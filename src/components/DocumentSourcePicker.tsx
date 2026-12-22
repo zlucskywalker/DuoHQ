@@ -164,7 +164,7 @@ export function DocumentSourcePicker({
           )}
 
           <p className="text-[11px] text-[#8f96a6] leading-relaxed text-center pt-0.5">
-            Aceita .pdf, .cbz, .cbr e .epub. Os arquivos ficam no seu aparelho; o convidado abre a mesma edição para sincronizar.
+            Aceita .pdf, .cbz, .cbr e .epub (até 100 MB). O arquivo selecionado é enviado automaticamente para todos na sala.
           </p>
         </div>
       )}

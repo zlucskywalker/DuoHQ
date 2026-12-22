@@ -536,8 +536,7 @@ export function HomeScreen({
                     Pastas do Drive e playlists locais
                   </h2>
                   <p className="text-xs leading-relaxed text-[#8f96a6]">
-                    Compartilhe uma pasta inteira do Google Drive ou sincronize
-                    edições locais salvas no aparelho de cada leitor.
+                    Abra arquivos do dispositivo ou uma pasta inteira do Google Drive — o Host envia automaticamente para todos na sala.
                   </p>
                 </div>
               </div>

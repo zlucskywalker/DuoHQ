@@ -300,7 +300,7 @@ describe('firebaseRoom helpers', () => {
     expect(next.participants!.h.ready).toBe(false);
   });
 
-  it('advances edition at end of local-sync playlist item and clears driveFileId', () => {
+  it('advances edition at end of local-sync playlist item and clears driveFileId and transfer metadata', () => {
     const r = room({
       currentPage: 10,
       source: {
@@ -308,6 +308,10 @@ describe('firebaseRoom helpers', () => {
         driveFileId: 'should-clear',
         fileName: 'cap1.cbz',
         docId: 'local-ed-1-cap1.cbz',
+        fileTransferId: 'f-old',
+        chunkSize: 384 * 1024,
+        totalChunks: 4,
+        transferStatus: 'ready',
         playlist: [
           { name: 'cap1.cbz', size: 100 },
           { name: 'cap2.cbz', size: 200 },
@@ -319,20 +323,36 @@ describe('firebaseRoom helpers', () => {
     expect(next.activeEditionIndex).toBe(1);
     expect(next.currentPage).toBe(1);
     expect(next.source?.driveFileId).toBeUndefined();
+    expect(next.source?.fileTransferId).toBeUndefined();
+    expect(next.source?.chunkSize).toBeUndefined();
+    expect(next.source?.totalChunks).toBeUndefined();
+    expect(next.source?.transferStatus).toBe('uploading');
     expect(next.source?.docId).toBe('local-ed-2-cap2.cbz');
     expect(next.source?.fileName).toBe('cap2.cbz');
     expect(next.participants!.h.ready).toBe(false);
     expect(next.participants!.g.ready).toBe(false);
   });
 
-  it('maps record to shared state', () => {
+  it('maps record to shared state including local-sync transfer metadata', () => {
     const s = firebaseRoomToSharedState(' duo-1234 ', room({
-      source: { type: 'local-sync', fileName: 'x.cbz', playlist: [] } as FirebaseRoomRecord['source'],
+      source: {
+        type: 'local-sync',
+        fileName: 'x.cbz',
+        playlist: [],
+        fileTransferId: 'f-abc',
+        chunkSize: 1024,
+        totalChunks: 3,
+        transferStatus: 'ready',
+      } as FirebaseRoomRecord['source'],
     }));
     expect(s.roomCode).toBe('DUO-1234');
     expect(s.participants[0].isHost).toBe(true);
     expect(s.activeDocument?.source).toBe('local');
     expect(s.activeDocument?.format).toBe('cbz');
+    expect(s.activeDocument?.fileTransferId).toBe('f-abc');
+    expect(s.activeDocument?.chunkSize).toBe(1024);
+    expect(s.activeDocument?.totalChunks).toBe(3);
+    expect(s.activeDocument?.transferStatus).toBe('ready');
   });
 });
 
@@ -553,5 +573,58 @@ describe('FirebaseRoomSession lifecycle', () => {
       path: 'rooms/DUO-4821/participants/u-host',
     });
     expect(mockRemove).not.toHaveBeenCalledWith({ path: 'rooms/DUO-4821' });
+  });
+
+  it('updateSourceTransferStatus updates matching docId and ignores stale docId', async () => {
+    mockSnapshots.set('rooms/DUO-4821', {
+      exists: () => true,
+      val: () =>
+        room({
+          source: {
+            type: 'local-sync',
+            docId: 'local-ed-2-hq.cbz',
+            fileName: 'hq.cbz',
+            transferStatus: 'uploading',
+          },
+        }),
+    });
+
+    const session = createFirebaseRoomSession({
+      roomCode: 'DUO-4821',
+      role: 'host',
+      nickname: 'Ana',
+      localUserId: 'u-host',
+      callbacks: { onStatusChange: vi.fn() },
+    });
+
+    session.start();
+    await flushAsync();
+
+    await session.updateSourceTransferStatus({
+      docId: 'local-ed-1-old.cbz',
+      transferStatus: 'error',
+    });
+    expect(
+      (mockSnapshots.get('rooms/DUO-4821')?.val() as FirebaseRoomRecord).source
+        ?.transferStatus,
+    ).toBe('uploading');
+
+    await session.updateSourceTransferStatus({
+      docId: 'local-ed-2-hq.cbz',
+      transferStatus: 'ready',
+      fileTransferId: 'f-new',
+      chunkSize: 1024,
+      totalChunks: 4,
+      sizeBytes: 3500,
+      totalPages: 22,
+    });
+    const updated = mockSnapshots.get('rooms/DUO-4821')?.val() as FirebaseRoomRecord;
+    expect(updated.source?.transferStatus).toBe('ready');
+    expect(updated.source?.fileTransferId).toBe('f-new');
+    expect(updated.source?.chunkSize).toBe(1024);
+    expect(updated.source?.totalChunks).toBe(4);
+    expect(updated.totalPages).toBe(22);
+
+    session.destroy();
   });
 });

@@ -1,4 +1,4 @@
-import { CloudDownload, FileText } from 'lucide-react';
+import { CloudDownload, CloudUpload, FileText } from 'lucide-react';
 import type { TransferProgress } from '@/types/room';
 
 interface TransferOverlayProps {
@@ -15,7 +15,25 @@ export function TransferOverlay({ progress }: TransferOverlayProps) {
   if (!progress || !progress.active) return null;
 
   const isDrive = progress.source === 'drive';
+  const isFirebase = progress.source === 'firebase';
+  const isSending = isFirebase && progress.direction === 'sending';
   const hasKnownTotal = progress.totalBytes > 0;
+
+  const label = isDrive
+    ? 'Baixando do Google Drive...'
+    : isFirebase
+      ? isSending
+        ? 'Enviando arquivo para a sala...'
+        : 'Baixando arquivo do Host...'
+      : 'Abrindo arquivo local...';
+
+  const sourceLabel = isDrive
+    ? 'Google Drive API'
+    : isFirebase
+      ? 'Firebase Realtime DB'
+      : 'Processamento local';
+
+  const barColor = isDrive || isSending ? 'bg-[#e2a856]' : 'bg-[#4ade80]';
 
   return (
     <div className="fixed bottom-16 right-4 left-4 sm:left-auto sm:w-80 z-50 rounded-xl backdrop-blur-md bg-[#161920]/95 border border-white/[0.12] p-4 shadow-2xl space-y-2.5 safe-bottom">
@@ -23,12 +41,16 @@ export function TransferOverlay({ progress }: TransferOverlayProps) {
         <div className="flex items-center gap-2 text-xs font-medium text-[#f4f5f8]">
           {isDrive ? (
             <CloudDownload className="h-4 w-4 text-[#e2a856] shrink-0" />
+          ) : isFirebase ? (
+            isSending ? (
+              <CloudUpload className="h-4 w-4 text-[#e2a856] shrink-0" />
+            ) : (
+              <CloudDownload className="h-4 w-4 text-[#4ade80] shrink-0" />
+            )
           ) : (
             <FileText className="h-4 w-4 text-[#4ade80] shrink-0" />
           )}
-          <span>
-            {isDrive ? 'Baixando do Google Drive...' : 'Abrindo arquivo local...'}
-          </span>
+          <span>{label}</span>
         </div>
         <span className="font-mono text-xs text-[#e2a856]">
           {hasKnownTotal ? `${progress.percent}%` : '...'}
@@ -39,9 +61,7 @@ export function TransferOverlay({ progress }: TransferOverlayProps) {
 
       <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
         <div
-          className={`h-full rounded-full transition-all duration-150 ${
-            isDrive ? 'bg-[#e2a856]' : 'bg-[#4ade80]'
-          }`}
+          className={`h-full rounded-full transition-all duration-150 ${barColor}`}
           style={{
             width: hasKnownTotal
               ? `${Math.max(2, Math.min(100, progress.percent))}%`
@@ -56,7 +76,7 @@ export function TransferOverlay({ progress }: TransferOverlayProps) {
             ? `${formatBytes(progress.transferredBytes)} / ${formatBytes(progress.totalBytes)}`
             : formatBytes(progress.transferredBytes)}
         </span>
-        <span>{isDrive ? 'Google Drive API' : 'Processamento local'}</span>
+        <span>{sourceLabel}</span>
       </div>
     </div>
   );

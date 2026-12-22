@@ -4,8 +4,6 @@ import {
   Check,
   CheckCircle2,
   Copy,
-  FileUp,
-  FolderOpen,
   Loader2,
   MessageSquare,
   RefreshCw,
@@ -28,10 +26,6 @@ import {
   syncBrowserUrl,
   type DriveBookmarkTarget,
 } from '@/utils/inviteLink';
-import { supportsDirectoryPicker } from '@/utils/playlistUtils';
-
-const ACCEPTED_LOCAL_FILES =
-  '.pdf,.cbz,.cbr,.epub,application/pdf,application/epub+zip,application/vnd.comicbook+zip,application/vnd.comicbook-rar,application/x-rar-compressed,application/octet-stream';
 
 async function copyText(text: string): Promise<boolean> {
   try {
@@ -112,9 +106,6 @@ export function App() {
   const chatToastTimerRef = useRef<number | null>(null);
   const progressToastTimerRef = useRef<number | null>(null);
   const readerRef = useRef<ReaderHandle | null>(null);
-  const guestFileInputRef = useRef<HTMLInputElement | null>(null);
-  const guestFolderInputRef = useRef<HTMLInputElement | null>(null);
-  const canPickFolder = useMemo(() => supportsDirectoryPicker(), []);
 
   const sourceType = room.roomState?.sourceType;
   const driveFolderId = room.roomState?.driveFolderId ?? null;
@@ -340,12 +331,12 @@ export function App() {
   const participants = room.roomState?.participants ?? [];
   const readingMode = room.roomState?.readingMode ?? 'page';
   const chatDisabled = room.connectionStatus === 'error';
-  const waitingForLocalSyncFile =
+  const guestActiveDoc =
     room.role === 'guest' &&
     room.connectionStatus === 'connected' &&
-    !room.activeDocument &&
-    sourceType === 'local-sync' &&
-    Boolean(room.roomState?.activeDocument);
+    !room.activeDocument
+      ? (room.roomState?.activeDocument ?? null)
+      : null;
 
   return (
     <div className="relative h-dvh w-screen bg-[#0f1115] overflow-hidden">
@@ -520,9 +511,24 @@ export function App() {
             {room.isLoadingDocument ? (
               <div className="py-6 flex flex-col items-center gap-3 text-center">
                 <Loader2 className="h-7 w-7 text-[#e2a856] animate-spin" />
-                <p className="text-xs text-[#a0a7b5]">
-                  Processando páginas localmente...
-                </p>
+                <div className="space-y-1 max-w-full">
+                  <p className="text-xs text-[#e8eaef]">
+                    {room.transferProgress?.source === 'firebase' &&
+                    room.transferProgress.direction === 'receiving'
+                      ? 'Baixando arquivo do Host...'
+                      : room.transferProgress?.source === 'drive'
+                        ? 'Baixando do Google Drive...'
+                        : 'Processando páginas localmente...'}
+                  </p>
+                  {room.transferProgress?.fileName && (
+                    <p className="text-[11px] text-[#8f96a6] truncate px-2">
+                      {room.transferProgress.fileName}
+                      {room.transferProgress.totalBytes > 0
+                        ? ` • ${room.transferProgress.percent}%`
+                        : ''}
+                    </p>
+                  )}
+                </div>
               </div>
             ) : room.role === 'host' ? (
               <DocumentSourcePicker
@@ -566,82 +572,71 @@ export function App() {
                   Criar esta sala como Host
                 </button>
               </div>
-            ) : waitingForLocalSyncFile ? (
-              <div id="guest-local-sync-card" className="py-2 text-center space-y-3.5">
-                <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4ade80]">
-                  <CheckCircle2 className="h-4 w-4" />
-                  Sincronizado com a sala
-                </div>
-                <div className="space-y-1">
-                  <p className="text-xs text-[#8f96a6]">
-                    O Host selecionou um arquivo local
-                    {playlist.length > 1
-                      ? ` (Ed. ${activeEditionIndex + 1}/${playlist.length})`
-                      : ''}
-                    :
+            ) : guestActiveDoc ? (
+              room.documentError ? (
+                <div id="guest-download-error-card" className="py-3 text-center space-y-3.5">
+                  <p className="text-sm font-medium text-[#fca5a5]">
+                    Não foi possível abrir o arquivo
                   </p>
-                  <p className="text-sm font-medium text-[#f4f5f8] break-words">
-                    {room.roomState?.activeDocument?.name}
+                  <p className="text-xs text-[#a0a7b5] leading-relaxed">
+                    {room.documentError}
+                  </p>
+                  <button
+                    id="retry-download-btn"
+                    type="button"
+                    onClick={room.retryDocumentDownload}
+                    className="w-full h-10 rounded-xl bg-[#e2a856] hover:bg-[#eab66b] text-[#0f1115] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Tentar baixar novamente
+                  </button>
+                </div>
+              ) : guestActiveDoc.source === 'local' &&
+                guestActiveDoc.transferStatus === 'uploading' ? (
+                <div id="guest-awaiting-upload-card" className="py-4 text-center space-y-3">
+                  <Loader2 className="h-6 w-6 text-[#e2a856] animate-spin mx-auto" />
+                  <div className="space-y-1.5">
+                    <p className="text-sm font-medium text-[#f4f5f8]">
+                      Host enviando arquivo para a sala...
+                    </p>
+                    <p className="text-xs text-[#e2a856] break-words px-2">
+                      {guestActiveDoc.name}
+                      {playlist.length > 1
+                        ? ` (Ed. ${activeEditionIndex + 1}/${playlist.length})`
+                        : ''}
+                    </p>
+                    <p className="text-[11px] text-[#8f96a6] leading-relaxed">
+                      O arquivo abrirá automaticamente assim que o envio terminar.
+                    </p>
+                  </div>
+                </div>
+              ) : guestActiveDoc.source === 'local' &&
+                guestActiveDoc.transferStatus === 'error' ? (
+                <div className="py-4 text-center space-y-2.5">
+                  <p className="text-sm font-medium text-[#fca5a5]">
+                    Envio do arquivo interrompido
+                  </p>
+                  <p className="text-xs text-[#a0a7b5] leading-relaxed">
+                    Peça ao Host para selecionar ou reenviar o arquivo{' '}
+                    <strong className="text-[#e8eaef] font-medium">
+                      {guestActiveDoc.name}
+                    </strong>
+                    .
                   </p>
                 </div>
-                <input
-                  ref={guestFileInputRef}
-                  id="guest-local-files-input"
-                  type="file"
-                  multiple
-                  accept={ACCEPTED_LOCAL_FILES}
-                  className="hidden"
-                  onChange={(e) => {
-                    const files = e.target.files;
-                    if (files && files.length > 0) {
-                      void room.selectLocalFiles(Array.from(files));
-                    }
-                    e.target.value = '';
-                  }}
-                />
-                <button
-                  id="guest-pick-local-file-btn"
-                  type="button"
-                  onClick={() => guestFileInputRef.current?.click()}
-                  className="w-full h-11 rounded-xl bg-[#e2a856] hover:bg-[#eab66b] text-[#0f1115] font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                >
-                  <FileUp className="h-4 w-4" />
-                  Abrir arquivo(s) no dispositivo
-                </button>
-                {canPickFolder && (
-                  <>
-                    <input
-                      ref={guestFolderInputRef}
-                      id="guest-local-folder-input"
-                      type="file"
-                      multiple
-                      className="hidden"
-                      {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
-                      onChange={(e) => {
-                        const files = e.target.files;
-                        if (files && files.length > 0) {
-                          void room.selectLocalFiles(Array.from(files));
-                        }
-                        e.target.value = '';
-                      }}
-                    />
-                    <button
-                      id="guest-pick-local-folder-btn"
-                      type="button"
-                      onClick={() => guestFolderInputRef.current?.click()}
-                      className="w-full h-10 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] text-xs font-medium text-[#e8eaef] flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                    >
-                      <FolderOpen className="h-4 w-4 text-[#e2a856]" />
-                      Abrir pasta local
-                    </button>
-                  </>
-                )}
-                <p className="text-[11px] text-[#8f96a6] leading-relaxed">
-                  Abra o mesmo arquivo no seu aparelho para acompanhar a página atual
-                  ({currentPage}). Para carregamento automático, o Host pode usar um
-                  link do Google Drive.
-                </p>
-              </div>
+              ) : (
+                <div className="py-4 text-center space-y-3">
+                  <Loader2 className="h-6 w-6 text-[#e2a856] animate-spin mx-auto" />
+                  <div className="space-y-1">
+                    <p className="text-sm text-[#e8eaef]">
+                      Preparando arquivo da sala...
+                    </p>
+                    <p className="text-xs text-[#8f96a6] truncate px-2">
+                      {guestActiveDoc.name}
+                    </p>
+                  </div>
+                </div>
+              )
             ) : room.connectionStatus === 'connected' ? (
               <div className="py-4 text-center space-y-2.5">
                 <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4ade80]">
@@ -652,8 +647,7 @@ export function App() {
                   Aguardando o Host escolher o arquivo
                 </p>
                 <p className="text-xs text-[#8f96a6]">
-                  Links do Google Drive abrem automaticamente em paralelo; arquivos
-                  locais pedem o mesmo arquivo no seu dispositivo.
+                  Assim que o Host selecionar um arquivo do dispositivo ou link do Google Drive, ele abrirá automaticamente aqui.
                 </p>
               </div>
             ) : (

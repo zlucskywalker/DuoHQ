@@ -22,6 +22,7 @@ import type {
   ChatMessage,
   ConnectionStatus,
   DocumentFormat,
+  FileTransferStatus,
   FirebaseConnectionState,
   FirebaseParticipantRecord,
   FirebaseRoomRecord,
@@ -184,6 +185,11 @@ export function resolveUnanimousFirebaseTurn(
             sizeBytes: nextItem?.size,
             totalPages: 0,
             playlist,
+            fileTransferId: undefined,
+            chunkSize: undefined,
+            totalChunks: undefined,
+            transferStatus:
+              room.source.type === 'local-sync' ? 'uploading' : undefined,
           }
         : null;
 
@@ -331,6 +337,14 @@ export function firebaseRoomToSharedState(
         totalPages,
         source: source.type === 'local-sync' ? 'local' : 'drive',
         driveFileId,
+        ...(source.type === 'local-sync'
+          ? {
+              fileTransferId: source.fileTransferId,
+              chunkSize: source.chunkSize,
+              totalChunks: source.totalChunks,
+              transferStatus: source.transferStatus,
+            }
+          : {}),
       };
     }
   }
@@ -975,6 +989,57 @@ export class FirebaseRoomSession {
         turnEpoch: changed ? (current.turnEpoch ?? 0) + 1 : (current.turnEpoch ?? 0),
         lastTurnDirection: null,
         updatedAt: now,
+      });
+    });
+  }
+
+  async updateSourceTransferStatus(params: {
+    docId: string;
+    transferStatus: FileTransferStatus;
+    fileTransferId?: string;
+    chunkSize?: number;
+    totalChunks?: number;
+    sizeBytes?: number;
+    totalPages?: number;
+  }): Promise<void> {
+    if (this.bootstrapPromise) {
+      await this.bootstrapPromise;
+    }
+    const roomRef = this.getRoomRef();
+    if (!roomRef || this.destroyed) return;
+
+    await runTransaction(roomRef, (raw) => {
+      if (raw === null) return raw;
+      if (typeof raw !== 'object') return undefined;
+      const current = raw as FirebaseRoomRecord;
+      if (!current.source || current.source.docId !== params.docId) {
+        return undefined;
+      }
+
+      const nextTotalPages =
+        typeof params.totalPages === 'number' && params.totalPages > 0
+          ? Math.round(params.totalPages)
+          : current.totalPages;
+
+      return stripUndefinedDeep<FirebaseRoomRecord>({
+        ...current,
+        totalPages: nextTotalPages,
+        source: {
+          ...current.source,
+          transferStatus: params.transferStatus,
+          ...(params.fileTransferId !== undefined
+            ? { fileTransferId: params.fileTransferId }
+            : {}),
+          ...(params.chunkSize !== undefined ? { chunkSize: params.chunkSize } : {}),
+          ...(params.totalChunks !== undefined
+            ? { totalChunks: params.totalChunks }
+            : {}),
+          ...(params.sizeBytes !== undefined ? { sizeBytes: params.sizeBytes } : {}),
+          ...(typeof params.totalPages === 'number' && params.totalPages > 0
+            ? { totalPages: Math.round(params.totalPages) }
+            : {}),
+        },
+        updatedAt: Date.now(),
       });
     });
   }

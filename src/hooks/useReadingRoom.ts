@@ -4,6 +4,14 @@ import {
   getOrCreateLocalUserId,
 } from '@/services/firebase';
 import {
+  clearRoomSharedFiles,
+  createFileTransferId,
+  downloadRoomFile,
+  FILE_CHUNK_SIZE_BYTES,
+  MAX_SHARED_FILE_BYTES,
+  uploadRoomFile,
+} from '@/services/firebaseFileTransfer';
+import {
   createFirebaseRoomSession,
   type FirebaseRoomSession,
 } from '@/services/firebaseRoom';
@@ -139,8 +147,11 @@ export function useReadingRoom() {
     files: DriveFileMetadata[];
   } | null>(null);
   const driveAbortRef = useRef<AbortController | null>(null);
+  const fileTransferAbortRef = useRef<AbortController | null>(null);
   const lastLoadedDriveDocIdRef = useRef<string | null>(null);
   const lastLoadedLocalDocIdRef = useRef<string | null>(null);
+  const lastDownloadingTransferIdRef = useRef<string | null>(null);
+  const lastAutoUploadingDocIdRef = useRef<string | null>(null);
 
   const isGoogleDriveConfigured = Boolean(getGoogleDriveApiKey());
   const inRoom = role !== null && roomCode.length > 0;
@@ -263,6 +274,13 @@ export function useReadingRoom() {
     }
   }, []);
 
+  const cancelPendingFileTransfer = useCallback(() => {
+    if (fileTransferAbortRef.current) {
+      fileTransferAbortRef.current.abort();
+      fileTransferAbortRef.current = null;
+    }
+  }, []);
+
   const setNickname = useCallback((value: string) => {
     const cleaned = value.slice(0, 24);
     setNicknameState(cleaned);
@@ -289,6 +307,7 @@ export function useReadingRoom() {
 
   const teardownRoom = useCallback(() => {
     cancelPendingDriveDownload();
+    cancelPendingFileTransfer();
     if (sessionRef.current) {
       sessionRef.current.destroy();
       sessionRef.current = null;
@@ -298,6 +317,8 @@ export function useReadingRoom() {
     hostDriveFolderRef.current = null;
     lastLoadedDriveDocIdRef.current = null;
     lastLoadedLocalDocIdRef.current = null;
+    lastDownloadingTransferIdRef.current = null;
+    lastAutoUploadingDocIdRef.current = null;
     roomStateRef.current = null;
     roleRef.current = null;
     roomCodeRef.current = '';
@@ -321,17 +342,22 @@ export function useReadingRoom() {
         : 'Firebase não configurado',
       lastError: firebaseConfigStatus.errorMessage,
     });
-  }, [cancelPendingDriveDownload, firebaseConfigStatus, replaceActiveDocument]);
+  }, [
+    cancelPendingDriveDownload,
+    cancelPendingFileTransfer,
+    firebaseConfigStatus,
+    replaceActiveDocument,
+  ]);
 
-  const parseAndOpenLocalFile = useCallback(
+  const uploadAndOpenHostLocalFile = useCallback(
     async (
       file: File,
       docId: string,
-      publishToRoom: {
+      options: {
         playlist: PlaylistItem[];
         activeEditionIndex: number;
         initialPage: number;
-      } | null,
+      },
     ): Promise<boolean> => {
       const format = detectDocumentFormat(file.name, file.type);
       if (!format) {
@@ -340,8 +366,20 @@ export function useReadingRoom() {
         );
         return false;
       }
+      if (file.size > MAX_SHARED_FILE_BYTES) {
+        const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+        setDocumentError(
+          `Este arquivo tem ${sizeMb} MB (limite de 100 MB para envio direto pelo dispositivo). Para arquivos maiores, use a aba "Link do Google Drive".`,
+        );
+        return false;
+      }
 
       cancelPendingDriveDownload();
+      cancelPendingFileTransfer();
+      const controller = new AbortController();
+      fileTransferAbortRef.current = controller;
+      lastAutoUploadingDocIdRef.current = docId;
+
       setIsLoadingDocument(true);
       setDocumentError(null);
       setPendingLocalResume(null);
@@ -352,11 +390,14 @@ export function useReadingRoom() {
         fileName: file.name,
         transferredBytes: file.size,
         totalBytes: file.size,
-        percent: 50,
+        percent: 25,
       });
 
       try {
         const buffer = await file.arrayBuffer();
+        const uploadBytes = new Uint8Array(buffer.slice(0));
+        if (controller.signal.aborted) return false;
+
         const parsed = await parseDocumentBuffer(buffer, {
           id: docId,
           name: file.name,
@@ -364,60 +405,241 @@ export function useReadingRoom() {
           mimeType: file.type || getMimeTypeForFormat(format),
         });
 
+        if (controller.signal.aborted) {
+          parsed.destroy();
+          return false;
+        }
+
         replaceActiveDocument(parsed);
         lastLoadedLocalDocIdRef.current = docId;
+        setIsLoadingDocument(false);
 
-        if (publishToRoom) {
-          hostDriveFolderRef.current = null;
-          await sessionRef.current?.setDocumentSource({
-            source: {
-              type: 'local-sync',
-              docId,
-              fileName: parsed.name,
-              mimeType: parsed.mimeType,
-              sizeBytes: buffer.byteLength,
-              totalPages: parsed.totalPages,
-              playlist: publishToRoom.playlist,
-            },
-            activeEditionIndex: publishToRoom.activeEditionIndex,
-            initialPage: publishToRoom.initialPage,
+        const transferId = createFileTransferId();
+        const chunkSize = FILE_CHUNK_SIZE_BYTES;
+        const totalChunks = Math.ceil(uploadBytes.byteLength / chunkSize);
+
+        hostDriveFolderRef.current = null;
+        await sessionRef.current?.setDocumentSource({
+          source: {
+            type: 'local-sync',
+            docId,
+            fileName: parsed.name,
+            mimeType: parsed.mimeType,
+            sizeBytes: uploadBytes.byteLength,
             totalPages: parsed.totalPages,
-            guestInitialReady: false,
-          });
+            playlist: options.playlist,
+            fileTransferId: transferId,
+            chunkSize,
+            totalChunks,
+            transferStatus: 'uploading',
+          },
+          activeEditionIndex: options.activeEditionIndex,
+          initialPage: options.initialPage,
+          totalPages: parsed.totalPages,
+          guestInitialReady: false,
+        });
 
-          if (publishToRoom.initialPage <= 1) {
-            const savedProgress = getLocalFileProgress(parsed.name);
-            if (
-              savedProgress &&
-              savedProgress.page > 1 &&
-              savedProgress.page <= parsed.totalPages
-            ) {
-              setPendingLocalResume({
-                fileName: parsed.name,
-                page: savedProgress.page,
-                totalPages: parsed.totalPages,
-              });
-            }
+        if (options.initialPage <= 1) {
+          const savedProgress = getLocalFileProgress(parsed.name);
+          if (
+            savedProgress &&
+            savedProgress.page > 1 &&
+            savedProgress.page <= parsed.totalPages
+          ) {
+            setPendingLocalResume({
+              fileName: parsed.name,
+              page: savedProgress.page,
+              totalPages: parsed.totalPages,
+            });
           }
-        } else {
-          await sessionRef.current?.reportDocumentTotalPages(docId, parsed.totalPages);
-          await sessionRef.current?.setLocalReady(true);
         }
+
+        if (controller.signal.aborted) return false;
+
+        setTransferProgress({
+          active: true,
+          direction: 'sending',
+          source: 'firebase',
+          fileName: parsed.name,
+          transferredBytes: 0,
+          totalBytes: uploadBytes.byteLength,
+          percent: 0,
+        });
+
+        await uploadRoomFile({
+          roomCode: roomCodeRef.current,
+          transferId,
+          docId,
+          fileName: parsed.name,
+          mimeType: parsed.mimeType,
+          bytes: uploadBytes,
+          chunkSize,
+          signal: controller.signal,
+          onProgress: (progress) => {
+            if (controller.signal.aborted) return;
+            setTransferProgress({
+              active: true,
+              direction: 'sending',
+              source: 'firebase',
+              fileName: parsed.name,
+              transferredBytes: progress.loadedBytes,
+              totalBytes: progress.totalBytes,
+              percent: progress.percent,
+            });
+          },
+        });
+
+        if (controller.signal.aborted) return false;
+
+        await sessionRef.current?.updateSourceTransferStatus({
+          docId,
+          transferStatus: 'ready',
+          fileTransferId: transferId,
+          chunkSize,
+          totalChunks,
+          sizeBytes: uploadBytes.byteLength,
+          totalPages: parsed.totalPages,
+        });
+
+        globalThis.setTimeout(() => {
+          if (!controller.signal.aborted) {
+            setTransferProgress(null);
+          }
+        }, 350);
 
         return true;
       } catch (err) {
+        if (isAbortError(err)) return false;
+        void sessionRef.current
+          ?.updateSourceTransferStatus({
+            docId,
+            transferStatus: 'error',
+          })
+          .catch(() => {
+            // ignore
+          });
+        setTransferProgress(null);
+        setIsLoadingDocument(false);
         setDocumentError(
           err instanceof Error
             ? err.message
-            : 'Erro ao processar o arquivo selecionado.',
+            : 'Erro ao enviar o arquivo selecionado para a sala.',
         );
         return false;
       } finally {
-        setTransferProgress(null);
-        setIsLoadingDocument(false);
+        if (fileTransferAbortRef.current === controller) {
+          fileTransferAbortRef.current = null;
+        }
+        if (!controller.signal.aborted) {
+          setIsLoadingDocument(false);
+        }
       }
     },
-    [cancelPendingDriveDownload, replaceActiveDocument],
+    [cancelPendingDriveDownload, cancelPendingFileTransfer, replaceActiveDocument],
+  );
+
+  const downloadAndOpenRoomFile = useCallback(
+    async (params: {
+      docId: string;
+      transferId: string;
+      fileName: string;
+      mimeType: string;
+      sizeBytes: number;
+      chunkSize: number;
+      totalChunks: number;
+    }): Promise<ParsedDocument | null> => {
+      cancelPendingDriveDownload();
+      cancelPendingFileTransfer();
+      const controller = new AbortController();
+      fileTransferAbortRef.current = controller;
+      lastDownloadingTransferIdRef.current = params.transferId;
+
+      setIsLoadingDocument(true);
+      setDocumentError(null);
+      setPendingLocalResume(null);
+
+      try {
+        await sessionRef.current?.setLocalReady(false);
+        setTransferProgress({
+          active: true,
+          direction: 'receiving',
+          source: 'firebase',
+          fileName: params.fileName,
+          transferredBytes: 0,
+          totalBytes: params.sizeBytes,
+          percent: 0,
+        });
+
+        const buffer = await downloadRoomFile({
+          roomCode: roomCodeRef.current,
+          transferId: params.transferId,
+          totalBytes: params.sizeBytes,
+          chunkSize: params.chunkSize,
+          totalChunks: params.totalChunks,
+          signal: controller.signal,
+          onProgress: (progress) => {
+            if (controller.signal.aborted) return;
+            setTransferProgress({
+              active: true,
+              direction: 'receiving',
+              source: 'firebase',
+              fileName: params.fileName,
+              transferredBytes: progress.loadedBytes,
+              totalBytes: progress.totalBytes,
+              percent: progress.percent,
+            });
+          },
+        });
+
+        if (controller.signal.aborted) return null;
+
+        const parsed = await parseDocumentBuffer(buffer, {
+          id: params.docId,
+          name: params.fileName,
+          format: detectDocumentFormat(params.fileName, params.mimeType) ?? undefined,
+          mimeType: params.mimeType,
+        });
+
+        if (controller.signal.aborted) {
+          parsed.destroy();
+          return null;
+        }
+
+        replaceActiveDocument(parsed);
+        lastLoadedLocalDocIdRef.current = params.docId;
+        await sessionRef.current?.reportDocumentTotalPages(
+          params.docId,
+          parsed.totalPages,
+        );
+        await sessionRef.current?.setLocalReady(true);
+
+        globalThis.setTimeout(() => {
+          if (!controller.signal.aborted) {
+            setTransferProgress(null);
+          }
+        }, 350);
+
+        return parsed;
+      } catch (err) {
+        if (isAbortError(err)) return null;
+        lastDownloadingTransferIdRef.current = null;
+        setTransferProgress(null);
+        setDocumentError(
+          err instanceof Error
+            ? err.message
+            : 'Erro ao baixar o arquivo da sala.',
+        );
+        return null;
+      } finally {
+        if (fileTransferAbortRef.current === controller) {
+          fileTransferAbortRef.current = null;
+        }
+        if (!controller.signal.aborted) {
+          setIsLoadingDocument(false);
+        }
+      }
+    },
+    [cancelPendingDriveDownload, cancelPendingFileTransfer, replaceActiveDocument],
   );
 
   const downloadAndOpenDriveDoc = useCallback(
@@ -443,6 +665,7 @@ export function useReadingRoom() {
       let controller = externalController;
       if (!controller) {
         cancelPendingDriveDownload();
+        cancelPendingFileTransfer();
         controller = new AbortController();
         driveAbortRef.current = controller;
         setIsLoadingDocument(true);
@@ -531,7 +754,7 @@ export function useReadingRoom() {
         }
       }
     },
-    [cancelPendingDriveDownload, replaceActiveDocument],
+    [cancelPendingDriveDownload, cancelPendingFileTransfer, replaceActiveDocument],
   );
 
   const openHostDriveEdition = useCallback(
@@ -558,6 +781,7 @@ export function useReadingRoom() {
 
       hostDriveFolderRef.current = folder;
       localPlaylistFilesRef.current = [];
+      cancelPendingFileTransfer();
 
       const parsed = await downloadAndOpenDriveDoc(
         {
@@ -595,9 +819,15 @@ export function useReadingRoom() {
         guestInitialReady: false,
       });
 
+      if (roomCodeRef.current) {
+        void clearRoomSharedFiles(roomCodeRef.current).catch(() => {
+          // ignore cleanup failure
+        });
+      }
+
       return true;
     },
-    [downloadAndOpenDriveDoc],
+    [cancelPendingFileTransfer, downloadAndOpenDriveDoc],
   );
 
   const loadFromGoogleDrive = useCallback(
@@ -613,6 +843,7 @@ export function useReadingRoom() {
       }
 
       cancelPendingDriveDownload();
+      cancelPendingFileTransfer();
       const controller = new AbortController();
       driveAbortRef.current = controller;
 
@@ -692,6 +923,12 @@ export function useReadingRoom() {
           guestInitialReady: false,
         });
 
+        if (roomCodeRef.current) {
+          void clearRoomSharedFiles(roomCodeRef.current).catch(() => {
+            // ignore cleanup failure
+          });
+        }
+
         return true;
       } catch (err) {
         if (isAbortError(err)) return false;
@@ -711,7 +948,12 @@ export function useReadingRoom() {
         }
       }
     },
-    [cancelPendingDriveDownload, downloadAndOpenDriveDoc, openHostDriveEdition],
+    [
+      cancelPendingDriveDownload,
+      cancelPendingFileTransfer,
+      downloadAndOpenDriveDoc,
+      openHostDriveEdition,
+    ],
   );
 
   const selectEdition = useCallback(
@@ -773,7 +1015,7 @@ export function useReadingRoom() {
           mimeType: item.type || undefined,
         }));
         const docId = `local-ed-${safeIndex + 1}-${file.name}`;
-        return parseAndOpenLocalFile(file, docId, {
+        return uploadAndOpenHostLocalFile(file, docId, {
           playlist,
           activeEditionIndex: safeIndex,
           initialPage,
@@ -782,7 +1024,7 @@ export function useReadingRoom() {
 
       return false;
     },
-    [downloadAndOpenDriveDoc, openHostDriveEdition, parseAndOpenLocalFile],
+    [downloadAndOpenDriveDoc, openHostDriveEdition, uploadAndOpenHostLocalFile],
   );
 
   const advanceToNextEdition = useCallback(async (): Promise<boolean> => {
@@ -899,11 +1141,14 @@ export function useReadingRoom() {
 
             if (!incomingDoc) {
               cancelPendingDriveDownload();
+              cancelPendingFileTransfer();
               if (loadedDoc) {
                 replaceActiveDocument(null);
               }
               lastLoadedDriveDocIdRef.current = null;
               lastLoadedLocalDocIdRef.current = null;
+              lastDownloadingTransferIdRef.current = null;
+              lastAutoUploadingDocIdRef.current = null;
               return;
             }
 
@@ -927,27 +1172,79 @@ export function useReadingRoom() {
               if (loadedDoc?.id === incomingDoc.id) {
                 return;
               }
-              if (lastLoadedLocalDocIdRef.current === incomingDoc.id) {
+
+              if (incomingDoc.transferStatus === 'uploading') {
+                if (roleRef.current === 'host' && !incomingDoc.fileTransferId) {
+                  if (lastAutoUploadingDocIdRef.current === incomingDoc.id) {
+                    return;
+                  }
+                  const matched = findMatchingLocalFile(
+                    localPlaylistFilesRef.current,
+                    incomingDoc.name,
+                    incomingState.activeEditionIndex,
+                  );
+                  if (matched) {
+                    lastAutoUploadingDocIdRef.current = incomingDoc.id;
+                    void uploadAndOpenHostLocalFile(matched, incomingDoc.id, {
+                      playlist: incomingState.playlist,
+                      activeEditionIndex: incomingState.activeEditionIndex,
+                      initialPage: 1,
+                    });
+                  } else {
+                    if (loadedDoc) {
+                      replaceActiveDocument(null);
+                    }
+                    void sessionRef.current
+                      ?.updateSourceTransferStatus({
+                        docId: incomingDoc.id,
+                        transferStatus: 'error',
+                      })
+                      .catch(() => {
+                        // ignore
+                      });
+                    setDocumentError(
+                      'Selecione a pasta/arquivos novamente para enviar a próxima edição.',
+                    );
+                  }
+                } else if (roleRef.current === 'guest' && loadedDoc) {
+                  replaceActiveDocument(null);
+                }
                 return;
               }
-              const matched = findMatchingLocalFile(
-                localPlaylistFilesRef.current,
-                incomingDoc.name,
-                incomingState.activeEditionIndex,
-              );
-              if (matched) {
-                lastLoadedLocalDocIdRef.current = incomingDoc.id;
-                void parseAndOpenLocalFile(matched, incomingDoc.id, null);
-              } else {
+
+              if (incomingDoc.transferStatus === 'error') {
                 if (loadedDoc) {
                   replaceActiveDocument(null);
                 }
-                const localParticipant = incomingState.participants.find(
-                  (p) => p.id === localUserId,
-                );
-                if (localParticipant?.documentStatus !== 'downloading') {
-                  void sessionRef.current?.setLocalReady(false);
+                if (roleRef.current === 'guest') {
+                  setDocumentError(
+                    'O Host não conseguiu concluir o envio do arquivo. Peça para enviar novamente.',
+                  );
                 }
+                return;
+              }
+
+              if (
+                incomingDoc.transferStatus === 'ready' &&
+                incomingDoc.fileTransferId &&
+                incomingDoc.chunkSize &&
+                incomingDoc.totalChunks
+              ) {
+                if (
+                  lastDownloadingTransferIdRef.current !==
+                  incomingDoc.fileTransferId
+                ) {
+                  void downloadAndOpenRoomFile({
+                    docId: incomingDoc.id,
+                    transferId: incomingDoc.fileTransferId,
+                    fileName: incomingDoc.name,
+                    mimeType: incomingDoc.mimeType,
+                    sizeBytes: incomingDoc.sizeBytes,
+                    chunkSize: incomingDoc.chunkSize,
+                    totalChunks: incomingDoc.totalChunks,
+                  });
+                }
+                return;
               }
             }
           },
@@ -959,13 +1256,15 @@ export function useReadingRoom() {
     },
     [
       cancelPendingDriveDownload,
+      cancelPendingFileTransfer,
       downloadAndOpenDriveDoc,
+      downloadAndOpenRoomFile,
       firebaseConfigStatus,
       loadFromGoogleDrive,
       nickname,
-      parseAndOpenLocalFile,
       replaceActiveDocument,
       teardownRoom,
+      uploadAndOpenHostLocalFile,
     ],
   );
 
@@ -1013,7 +1312,14 @@ export function useReadingRoom() {
   }, [startSession]);
 
   const leaveRoom = useCallback(() => {
+    const wasHost = roleRef.current === 'host';
+    const leavingCode = roomCodeRef.current;
     teardownRoom();
+    if (wasHost && leavingCode) {
+      void clearRoomSharedFiles(leavingCode).catch(() => {
+        // ignore cleanup failure
+      });
+    }
     syncBrowserUrl({});
   }, [teardownRoom]);
 
@@ -1023,6 +1329,7 @@ export function useReadingRoom() {
 
   const selectLocalFiles = useCallback(
     async (files: FileList | File[]) => {
+      if (roleRef.current !== 'host') return;
       const filtered = filterAndSortLocalFiles(files);
       if (filtered.length === 0) {
         setDocumentError(
@@ -1034,32 +1341,20 @@ export function useReadingRoom() {
       localPlaylistFilesRef.current = filtered;
       hostDriveFolderRef.current = null;
 
-      if (roleRef.current === 'host') {
-        const file = filtered[0];
-        const playlist: PlaylistItem[] = filtered.map((item) => ({
-          name: item.name,
-          size: item.size,
-          mimeType: item.type || undefined,
-        }));
-        const docId = `local-ed-1-${file.name}`;
-        await parseAndOpenLocalFile(file, docId, {
-          playlist,
-          activeEditionIndex: 0,
-          initialPage: 1,
-        });
-        return;
-      }
-
-      // Convidado: abre a edição ativa pelo nome ou índice (ou único arquivo selecionado)
-      const currentDoc = roomStateRef.current?.activeDocument;
-      const editionIndex = roomStateRef.current?.activeEditionIndex ?? 0;
-      const matched =
-        findMatchingLocalFile(filtered, currentDoc?.name ?? '', editionIndex) ??
-        filtered[0];
-      const docId = currentDoc?.id ?? `local-ed-${editionIndex + 1}-${matched.name}`;
-      await parseAndOpenLocalFile(matched, docId, null);
+      const file = filtered[0];
+      const playlist: PlaylistItem[] = filtered.map((item) => ({
+        name: item.name,
+        size: item.size,
+        mimeType: item.type || undefined,
+      }));
+      const docId = `local-ed-1-${file.name}`;
+      await uploadAndOpenHostLocalFile(file, docId, {
+        playlist,
+        activeEditionIndex: 0,
+        initialPage: 1,
+      });
     },
-    [parseAndOpenLocalFile],
+    [uploadAndOpenHostLocalFile],
   );
 
   const selectLocalFile = useCallback(
@@ -1068,6 +1363,43 @@ export function useReadingRoom() {
     },
     [selectLocalFiles],
   );
+
+  const retryDocumentDownload = useCallback(() => {
+    const doc = roomStateRef.current?.activeDocument;
+    if (!doc) return;
+    setDocumentError(null);
+
+    if (doc.source === 'drive' && doc.driveFileId) {
+      lastLoadedDriveDocIdRef.current = null;
+      void downloadAndOpenDriveDoc({
+        docId: doc.id,
+        fileId: doc.driveFileId,
+        fileName: doc.name,
+        mimeType: doc.mimeType,
+        size: doc.sizeBytes,
+      });
+      return;
+    }
+
+    if (
+      doc.source === 'local' &&
+      doc.transferStatus === 'ready' &&
+      doc.fileTransferId &&
+      doc.chunkSize &&
+      doc.totalChunks
+    ) {
+      lastDownloadingTransferIdRef.current = null;
+      void downloadAndOpenRoomFile({
+        docId: doc.id,
+        transferId: doc.fileTransferId,
+        fileName: doc.name,
+        mimeType: doc.mimeType,
+        sizeBytes: doc.sizeBytes,
+        chunkSize: doc.chunkSize,
+        totalChunks: doc.totalChunks,
+      });
+    }
+  }, [downloadAndOpenDriveDoc, downloadAndOpenRoomFile]);
 
   const toggleVote = useCallback((direction: VoteDirection) => {
     void sessionRef.current?.toggleVote(direction);
@@ -1131,10 +1463,11 @@ export function useReadingRoom() {
     };
   }, [inRoom]);
 
-  // Limpa recursos (Object URLs, PDF worker, listeners Firebase, downloads Drive) ao desmontar
+  // Limpa recursos (Object URLs, PDF worker, listeners Firebase, downloads Drive/arquivos) ao desmontar
   useEffect(() => {
     return () => {
       cancelPendingDriveDownload();
+      cancelPendingFileTransfer();
       if (sessionRef.current) {
         sessionRef.current.destroy();
         sessionRef.current = null;
@@ -1144,7 +1477,7 @@ export function useReadingRoom() {
         activeDocRef.current = null;
       }
     };
-  }, [cancelPendingDriveDownload]);
+  }, [cancelPendingDriveDownload, cancelPendingFileTransfer]);
 
   const votingSummary = useMemo(() => {
     if (!roomState) {
@@ -1198,6 +1531,7 @@ export function useReadingRoom() {
     leaveRoom,
     forgetHostedRoom,
     retryConnection,
+    retryDocumentDownload,
     selectLocalFile,
     selectLocalFiles,
     loadFromGoogleDrive,

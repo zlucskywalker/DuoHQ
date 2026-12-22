@@ -42,6 +42,8 @@ export interface PlaylistItem {
   mimeType?: string;
 }
 
+export type FileTransferStatus = 'uploading' | 'ready' | 'error';
+
 export interface ActiveDocumentMeta {
   id: string;
   name: string;
@@ -51,6 +53,10 @@ export interface ActiveDocumentMeta {
   totalPages: number;
   source?: DocumentSource;
   driveFileId?: string;
+  fileTransferId?: string;
+  chunkSize?: number;
+  totalChunks?: number;
+  transferStatus?: FileTransferStatus;
 }
 
 export interface ChatMessage {
@@ -72,6 +78,10 @@ export interface FirebaseRoomSource {
   sizeBytes?: number;
   totalPages?: number;
   playlist?: PlaylistItem[];
+  fileTransferId?: string;
+  chunkSize?: number;
+  totalChunks?: number;
+  transferStatus?: FileTransferStatus;
 }
 
 export interface FirebaseParticipantRecord {
@@ -134,7 +144,7 @@ export interface VotingSummary {
 export interface TransferProgress {
   active: boolean;
   direction: 'sending' | 'receiving';
-  source?: 'drive' | 'local';
+  source?: 'drive' | 'firebase' | 'local';
   fileName: string;
   transferredBytes: number;
   totalBytes: number;
