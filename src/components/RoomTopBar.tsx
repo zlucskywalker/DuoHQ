@@ -1,0 +1,305 @@
+import { useState } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  Copy,
+  FileUp,
+  Grid2x2,
+  Lock,
+  Minus,
+  Plus,
+  Radio,
+  Sun,
+  Users,
+} from 'lucide-react';
+import type {
+  ConnectionStatus,
+  Participant,
+  ReadingMode,
+  RoomRole,
+  TransportMode,
+} from '@/types/room';
+
+interface RoomTopBarProps {
+  visible: boolean;
+  roomCode: string;
+  role: RoomRole;
+  transportMode: TransportMode;
+  connectionStatus: ConnectionStatus;
+  participants: Participant[];
+  readingMode: ReadingMode;
+  hasDocument: boolean;
+  documentName?: string;
+  wakeLockActive: boolean;
+  showSimulatorPanel: boolean;
+  zoomScale: number;
+  onLeave: () => void;
+  onCopyInvite: () => Promise<boolean>;
+  onModeChange: (mode: ReadingMode) => void;
+  onOpenDocumentPicker: () => void;
+  onToggleSimulator: () => void;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onZoomReset: () => void;
+}
+
+const STATUS_DOT: Record<ConnectionStatus, string> = {
+  idle: 'bg-[#6d7485]',
+  connecting: 'bg-[#e2a856] animate-pulse',
+  connected: 'bg-[#4ade80]',
+  reconnecting: 'bg-[#f59e0b] animate-pulse',
+  error: 'bg-[#ef4444]',
+};
+
+const STATUS_LABEL: Record<ConnectionStatus, string> = {
+  idle: 'Desconectado',
+  connecting: 'Conectando...',
+  connected: 'Conectado',
+  reconnecting: 'Reconectando...',
+  error: 'Erro',
+};
+
+export function RoomTopBar({
+  visible,
+  roomCode,
+  role,
+  transportMode,
+  connectionStatus,
+  participants,
+  readingMode,
+  hasDocument,
+  documentName,
+  wakeLockActive,
+  showSimulatorPanel,
+  zoomScale,
+  onLeave,
+  onCopyInvite,
+  onModeChange,
+  onOpenDocumentPicker,
+  onToggleSimulator,
+  onZoomIn,
+  onZoomOut,
+  onZoomReset,
+}: RoomTopBarProps) {
+  const [copied, setCopied] = useState(false);
+  const [showPeers, setShowPeers] = useState(false);
+
+  const handleCopyClick = async () => {
+    const ok = await onCopyInvite();
+    if (ok) {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    }
+  };
+
+  return (
+    <header
+      className={`fixed top-0 inset-x-0 z-40 transition-all duration-200 safe-top ${
+        visible
+          ? 'opacity-100 translate-y-0 pointer-events-auto'
+          : 'opacity-0 -translate-y-full pointer-events-none'
+      }`}
+    >
+      <div className="backdrop-blur-md bg-[#0f1115]/88 border-b border-white/[0.08] px-3 sm:px-4 h-14 flex items-center justify-between gap-2 safe-x">
+        {/* Esquerda: Voltar + Código + Copiar Convite */}
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+          <button
+            id="leave-room-btn"
+            type="button"
+            onClick={onLeave}
+            aria-label="Sair da sala"
+            className="h-9 w-9 rounded-lg flex items-center justify-center text-[#a0a7b5] hover:text-[#f4f5f8] hover:bg-white/[0.07] transition-colors cursor-pointer shrink-0"
+          >
+            <ArrowLeft className="h-4.5 w-4.5" />
+          </button>
+
+          <button
+            id="copy-invite-topbar-btn"
+            type="button"
+            onClick={() => void handleCopyClick()}
+            title="Copiar link de convite"
+            className="h-9 px-2.5 sm:px-3 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] text-xs font-mono text-[#e8eaef] flex items-center gap-2 transition-colors cursor-pointer shrink-0"
+          >
+            <span className="truncate max-w-[116px] sm:max-w-none">{roomCode}</span>
+            {copied ? (
+              <Check className="h-3.5 w-3.5 text-[#4ade80] shrink-0" />
+            ) : (
+              <Copy className="h-3.5 w-3.5 text-[#e2a856] shrink-0" />
+            )}
+          </button>
+
+          {documentName && (
+            <span className="hidden lg:inline-block text-xs text-[#8f96a6] truncate max-w-[200px] pl-1">
+              {documentName}
+            </span>
+          )}
+        </div>
+
+        {/* Centro: Alternador Modo Página / Modo Rolagem */}
+        {hasDocument && (
+          <div
+            role="group"
+            aria-label="Modo de leitura"
+            className="flex items-center bg-[#161920] rounded-lg p-0.5 border border-white/[0.07] shrink-0"
+          >
+            <button
+              id="mode-page-btn"
+              type="button"
+              onClick={() => onModeChange('page')}
+              className={`h-8 px-2.5 sm:px-3 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+                readingMode === 'page'
+                  ? 'bg-[#e2a856] text-[#0f1115]'
+                  : 'text-[#a0a7b5] hover:text-[#f4f5f8]'
+              }`}
+            >
+              <Lock className="h-3 w-3" />
+              <span className="hidden sm:inline">Página</span>
+            </button>
+            <button
+              id="mode-scroll-btn"
+              type="button"
+              onClick={() => onModeChange('scroll')}
+              className={`h-8 px-2.5 sm:px-3 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+                readingMode === 'scroll'
+                  ? 'bg-[#e2a856] text-[#0f1115]'
+                  : 'text-[#a0a7b5] hover:text-[#f4f5f8]'
+              }`}
+            >
+              <Grid2x2 className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Rolagem</span>
+            </button>
+          </div>
+        )}
+
+        {/* Direita: Zoom local (+/-), Arquivo/Drive (Host), Simular 2º leitor (Host), Participantes */}
+        <div className="flex items-center gap-1.5 shrink-0 relative">
+          {hasDocument && readingMode === 'page' && (
+            <div
+              role="group"
+              aria-label="Zoom local"
+              className="hidden sm:flex items-center bg-[#161920] rounded-lg p-0.5 border border-white/[0.07] shrink-0"
+            >
+              <button
+                id="zoom-out-btn"
+                type="button"
+                disabled={zoomScale <= 1.01}
+                onClick={onZoomOut}
+                title="Diminuir zoom (-)"
+                aria-label="Diminuir zoom"
+                className="h-8 w-8 rounded-md flex items-center justify-center text-[#a0a7b5] hover:text-[#f4f5f8] hover:bg-white/[0.08] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <button
+                id="zoom-reset-btn"
+                type="button"
+                onClick={onZoomReset}
+                title="Resetar zoom para 100% (0)"
+                aria-label="Resetar zoom"
+                className="h-8 px-2 rounded-md text-[11px] font-mono text-[#c7cdd9] hover:text-[#e2a856] hover:bg-white/[0.06] transition-colors cursor-pointer min-w-[46px]"
+              >
+                {Math.round(zoomScale * 100)}%
+              </button>
+              <button
+                id="zoom-in-btn"
+                type="button"
+                disabled={zoomScale >= 3.98}
+                onClick={onZoomIn}
+                title="Aumentar zoom (+)"
+                aria-label="Aumentar zoom"
+                className="h-8 w-8 rounded-md flex items-center justify-center text-[#a0a7b5] hover:text-[#f4f5f8] hover:bg-white/[0.08] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {role === 'host' && (
+            <>
+              <button
+                id="open-file-topbar-btn"
+                type="button"
+                onClick={onOpenDocumentPicker}
+                title="Abrir arquivo local ou link do Google Drive"
+                className="h-9 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-xs font-medium text-[#e8eaef] flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <FileUp className="h-4 w-4 text-[#e2a856]" />
+                <span className="hidden md:inline">Arquivo</span>
+              </button>
+
+              {hasDocument && (
+                <button
+                  id="toggle-simulator-btn"
+                  type="button"
+                  onClick={onToggleSimulator}
+                  title="Simular 2º leitor (teste local)"
+                  className={`h-9 px-2.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    showSimulatorPanel
+                      ? 'bg-[#e2a856]/20 text-[#e2a856]'
+                      : 'bg-white/[0.05] hover:bg-white/[0.1] text-[#a0a7b5] hover:text-[#e8eaef]'
+                  }`}
+                >
+                  <Radio className="h-3.5 w-3.5" />
+                  <span className="hidden md:inline">Teste</span>
+                </button>
+              )}
+            </>
+          )}
+
+          <button
+            id="participants-toggle-btn"
+            type="button"
+            onClick={() => setShowPeers((prev) => !prev)}
+            title={`Status: ${STATUS_LABEL[connectionStatus]}`}
+            className="h-9 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-xs text-[#e8eaef] flex items-center gap-2 transition-colors cursor-pointer"
+          >
+            <span className={`h-2 w-2 rounded-full ${STATUS_DOT[connectionStatus]}`} />
+            <Users className="h-3.5 w-3.5 text-[#a0a7b5]" />
+            <span className="font-mono">{participants.length || 1}</span>
+          </button>
+
+          {showPeers && (
+            <div className="absolute right-0 top-12 w-72 rounded-xl bg-[#161920] border border-white/[0.1] shadow-2xl p-3 space-y-2.5 z-50">
+              <div className="flex items-center justify-between text-[11px] text-[#8f96a6]">
+                <span>{STATUS_LABEL[connectionStatus]}</span>
+                <span className="inline-flex items-center gap-1">
+                  {wakeLockActive && (
+                    <>
+                      <Sun className="h-3 w-3 text-[#e2a856]" />
+                      Tela ativa
+                    </>
+                  )}
+                  {!wakeLockActive && (
+                    <span>{transportMode === 'local-tabs' ? 'Abas locais' : 'WebRTC P2P'}</span>
+                  )}
+                </span>
+              </div>
+              <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                {participants.map((p) => (
+                  <div
+                    key={p.id}
+                    className="flex items-center justify-between gap-2 text-xs px-2 py-1.5 rounded-lg bg-white/[0.03]"
+                  >
+                    <span className="truncate text-[#e8eaef]">
+                      {p.nickname}
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {p.documentStatus === 'downloading' && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#e2a856]/15 text-[#e2a856] text-[10px] font-medium">
+                          Baixando...
+                        </span>
+                      )}
+                      <span className="text-[10px] font-mono text-[#8f96a6]">
+                        {p.isHost ? 'HOST' : p.isSimulated ? 'SIM' : 'LEITOR'}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </header>
+  );
+}
