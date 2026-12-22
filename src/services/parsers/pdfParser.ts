@@ -22,14 +22,34 @@ function isRenderingCancelled(error: unknown): boolean {
   );
 }
 
-const MAX_CANVAS_DIMENSION = 3072;
-const MAX_CANVAS_AREA = 9_437_184;
+// Limites seguros: mobile/iOS (canvas ~16 MP máx, memória restrita) vs desktop
+const MOBILE_CANVAS_DIMENSION = 3072;
+const MOBILE_CANVAS_AREA = 9_437_184;
+const DESKTOP_CANVAS_DIMENSION = 4096;
+const DESKTOP_CANVAS_AREA = 12_582_912;
+
+function isConstrainedDevice(): boolean {
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches
+    );
+  } catch {
+    return false;
+  }
+}
 
 function clampRenderScale(
   baseWidth: number,
   baseHeight: number,
   desiredScale: number,
 ): number {
+  const constrained = isConstrainedDevice();
+  const MAX_CANVAS_DIMENSION = constrained
+    ? MOBILE_CANVAS_DIMENSION
+    : DESKTOP_CANVAS_DIMENSION;
+  const MAX_CANVAS_AREA = constrained ? MOBILE_CANVAS_AREA : DESKTOP_CANVAS_AREA;
   let scale = desiredScale;
   const maxDimScale = Math.min(
     MAX_CANVAS_DIMENSION / Math.max(baseWidth, 1),
@@ -79,6 +99,7 @@ export async function parsePdfBuffer(
     canvas: HTMLCanvasElement,
     containerWidth: number,
     containerHeight: number,
+    zoom = 1,
   ): Promise<void> => {
     if (destroyed) return Promise.resolve();
     const clampedPage = Math.min(Math.max(pageNumber, 1), pdfDoc.numPages);
@@ -116,11 +137,12 @@ export async function parsePdfBuffer(
       );
       const dpr = Math.min(
         typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
-        2.5,
+        3,
       );
 
-      // Garante boa nitidez mesmo com pinch-to-zoom local até ~2.5x, respeitando limites de canvas mobile
-      const qualityBoost = Math.max(dpr, 1.5);
+      // Supersampling mínimo 2x (nítido em monitores 1x) multiplicado pelo zoom local,
+      // para que o texto continue nítido ao ampliar; limitado por clampRenderScale
+      const qualityBoost = Math.max(dpr, 2) * Math.max(zoom, 1);
       const safeScale = clampRenderScale(
         baseViewport.width,
         baseViewport.height,

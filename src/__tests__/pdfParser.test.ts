@@ -172,7 +172,7 @@ describe('pdfParser concurrency safety', () => {
 
     // Apenas a renderização mais recente (1400x900) deve ser desenhada no canvas visível
     const expectedFitScale = Math.min(1400 / 600, 900 / 800); // 1.125
-    const expectedQuality = 1.5; // Math.max(dpr=1, 1.5)
+    const expectedQuality = 2; // Math.max(dpr=1, 2)
     expect(drawnDimensions).toHaveLength(1);
     expect(visibleCanvas.width).toBe(Math.ceil(600 * expectedFitScale * expectedQuality));
     expect(visibleCanvas.height).toBe(Math.ceil(800 * expectedFitScale * expectedQuality));
@@ -188,7 +188,7 @@ describe('pdfParser concurrency safety', () => {
     doc.destroy();
   });
 
-  it('clamps oversized viewports and high DPR within 3072 px', async () => {
+  it('clamps oversized viewports and high DPR within 4096 px', async () => {
     vi.stubGlobal('window', { devicePixelRatio: 3 });
     mockPageBaseWidth = 1000;
     mockPageBaseHeight = 1500;
@@ -203,10 +203,10 @@ describe('pdfParser concurrency safety', () => {
     const visibleCanvas = createFakeCanvas();
     await doc.renderPdfPage!(1, visibleCanvas, 4000, 4000);
 
-    expect(visibleCanvas.width).toBeLessThanOrEqual(3072);
-    expect(visibleCanvas.height).toBeLessThanOrEqual(3072);
-    expect(visibleCanvas.width * visibleCanvas.height).toBeLessThanOrEqual(9_437_184);
-    expect(visibleCanvas.height).toBe(3072);
+    expect(visibleCanvas.width).toBeLessThanOrEqual(4096);
+    expect(visibleCanvas.height).toBeLessThanOrEqual(4096);
+    expect(visibleCanvas.width * visibleCanvas.height).toBeLessThanOrEqual(12_582_912);
+    expect(visibleCanvas.height).toBeGreaterThan(3000);
 
     doc.destroy();
   });

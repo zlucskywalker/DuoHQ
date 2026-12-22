@@ -82,6 +82,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
   const [isRenderingPage, setIsRenderingPage] = useState(false);
   const [hasRenderedPdf, setHasRenderedPdf] = useState(false);
   const [renderError, setRenderError] = useState<string | null>(null);
+  const [renderZoom, setRenderZoom] = useState(1);
   const [turnPulse, setTurnPulse] = useState<VoteDirection | null>(null);
 
   const syncScale = (nextScale: number) => {
@@ -166,6 +167,13 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     return () => window.clearTimeout(timer);
   }, [lastTurnDirection, turnEpoch]);
 
+  // Re-renderiza o PDF em maior resolução quando o zoom local estabiliza (degraus 1x–4x)
+  useEffect(() => {
+    const target = Math.min(4, Math.max(1, Math.ceil(scale - 0.05)));
+    const timer = window.setTimeout(() => setRenderZoom(target), 220);
+    return () => window.clearTimeout(timer);
+  }, [scale]);
+
   // Renderiza página PDF
   useEffect(() => {
     if (parsedDoc.format !== 'pdf' || !parsedDoc.renderPdfPage) return;
@@ -183,6 +191,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
         canvas,
         Math.max(viewport.width - 24, 280),
         Math.max(viewport.height - 28, 320),
+        renderZoom,
       )
       .then(() => {
         if (!cancelled) {
@@ -204,7 +213,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     return () => {
       cancelled = true;
     };
-  }, [parsedDoc, currentPage, viewport.width, viewport.height]);
+  }, [parsedDoc, currentPage, viewport.width, viewport.height, renderZoom]);
 
   // Monta e sincroniza página EPUB
   useEffect(() => {

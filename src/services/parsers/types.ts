@@ -27,6 +27,7 @@ export interface ParsedDocument {
     canvas: HTMLCanvasElement,
     containerWidth: number,
     containerHeight: number,
+    zoom?: number,
   ) => Promise<void>;
   renderPdfThumbnail?: (
     pageNumber: number,
