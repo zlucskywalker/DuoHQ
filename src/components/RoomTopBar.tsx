@@ -408,9 +408,29 @@ export function RoomTopBar({
                     </span>
                   </span>
 
-                  <span className="text-[#6d7485]">Transporte</span>
-                  <span className="text-[#c7cdd9] text-right">
-                    {diagnostics.iceTransportMode}
+                  <span className="text-[#6d7485]">TURN Metered</span>
+                  <span
+                    className={`text-right ${
+                      diagnostics.meteredTurnStatus === 'loaded'
+                        ? 'text-[#4ade80]'
+                        : diagnostics.meteredTurnStatus === 'loading'
+                          ? 'text-[#e2a856]'
+                          : diagnostics.meteredTurnStatus === 'fallback'
+                            ? 'text-[#fca5a5]'
+                            : 'text-[#8f96a6]'
+                    }`}
+                  >
+                    {diagnostics.meteredTurnStatus === 'loaded'
+                      ? 'Carregado (STUN + TURN)'
+                      : diagnostics.meteredTurnStatus === 'loading'
+                        ? 'Obtendo...'
+                        : diagnostics.meteredTurnStatus === 'fallback'
+                          ? 'Falhou (fallback STUN)'
+                          : diagnostics.meteredTurnStatus === 'not-configured'
+                            ? diagnostics.iceTransportMode === 'STUN + TURN'
+                              ? 'JSON estático'
+                              : 'Não configurado (STUN)'
+                            : '—'}
                   </span>
 
                   <span className="text-[#6d7485]">Último erro</span>

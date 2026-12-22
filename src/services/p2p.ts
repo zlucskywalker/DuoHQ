@@ -6,6 +6,7 @@ import type {
   ConnectionStatus,
   DriveDocumentPayload,
   IceState,
+  MeteredTurnStatus,
   P2PMessage,
   ParticipantDocumentStatus,
   ReadingMode,
@@ -22,7 +23,7 @@ const JOIN_RETRY_DELAY_MS = 2_500;
 const ICE_DISCONNECTED_GRACE_MS = 4_000;
 const IMMEDIATE_RECONNECT_COOLDOWN_MS = 1_500;
 const METERED_CACHE_TTL_MS = 10 * 60 * 1000;
-const METERED_FETCH_TIMEOUT_MS = 4_000;
+const METERED_FETCH_TIMEOUT_MS = 5_000;
 
 export const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
@@ -77,29 +78,43 @@ export function hasTurnServer(servers: RTCIceServer[]): boolean {
   });
 }
 
-function normalizeMeteredUrl(apiKeyOrUrl: string, domain?: string): string {
+export function normalizeMeteredDomain(rawDomain?: string): string {
+  const cleaned = (rawDomain ?? '')
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/.*$/, '')
+    .replace(/^\/+|\/+$/g, '');
+  if (!cleaned) return '';
+  return cleaned.includes('.') ? cleaned : `${cleaned}.metered.live`;
+}
+
+function buildMeteredCredentialsUrl(apiKeyOrUrl: string, domain?: string): string | null {
   const trimmed = apiKeyOrUrl.trim();
+  if (!trimmed) return null;
   if (/^https?:\/\//i.test(trimmed)) {
     return trimmed;
   }
-  const rawDomain = domain?.trim() || 'global.metered.live';
-  const normalizedHost = rawDomain.includes('.')
-    ? rawDomain.replace(/^https?:\/\//i, '').replace(/\/+$/, '')
-    : `${rawDomain}.metered.live`;
+  const normalizedHost = normalizeMeteredDomain(domain);
+  if (!normalizedHost) return null;
   return `https://${normalizedHost}/api/v1/turn/credentials?apiKey=${encodeURIComponent(trimmed)}`;
 }
 
-export async function fetchMeteredTurnServers(
+async function fetchMeteredTurnResult(
   apiKey: string,
   domain?: string,
   signal?: AbortSignal,
-): Promise<RTCIceServer[]> {
-  const trimmedKey = apiKey.trim();
-  if (!trimmedKey) return [];
-  const url = normalizeMeteredUrl(trimmedKey, domain);
+): Promise<{ servers: RTCIceServer[]; ok: boolean; error: string | null }> {
+  const url = buildMeteredCredentialsUrl(apiKey, domain);
+  if (!url) {
+    return { servers: [], ok: false, error: 'Metered domain/API key ausente' };
+  }
 
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), METERED_FETCH_TIMEOUT_MS);
+  let timedOut = false;
+  const timeout = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, METERED_FETCH_TIMEOUT_MS);
   const onExternalAbort = () => controller.abort();
   signal?.addEventListener('abort', onExternalAbort, { once: true });
 
@@ -108,16 +123,57 @@ export async function fetchMeteredTurnServers(
       method: 'GET',
       signal: controller.signal,
     });
-    if (!response.ok) return [];
+    if (!response.ok) {
+      return {
+        servers: [],
+        ok: false,
+        error: `Metered TURN HTTP ${response.status}`,
+      };
+    }
     const payload = await response.json();
-    if (!Array.isArray(payload)) return [];
-    return payload.filter(isValidIceServerEntry);
-  } catch {
-    return [];
+    if (!Array.isArray(payload)) {
+      return {
+        servers: [],
+        ok: false,
+        error: 'Metered TURN resposta inválida',
+      };
+    }
+    const valid = payload.filter(isValidIceServerEntry);
+    if (valid.length === 0) {
+      return {
+        servers: [],
+        ok: false,
+        error: 'Metered TURN sem servidores válidos',
+      };
+    }
+    return { servers: valid, ok: true, error: null };
+  } catch (err) {
+    if (timedOut) {
+      return {
+        servers: [],
+        ok: false,
+        error: 'Metered TURN timeout (5s)',
+      };
+    }
+    const msg = err instanceof Error ? err.message : 'erro de rede';
+    return {
+      servers: [],
+      ok: false,
+      error: `Metered TURN falhou (${msg})`,
+    };
   } finally {
     window.clearTimeout(timeout);
     signal?.removeEventListener('abort', onExternalAbort);
   }
+}
+
+export async function fetchMeteredTurnServers(
+  apiKey: string,
+  domain?: string,
+  signal?: AbortSignal,
+): Promise<RTCIceServer[]> {
+  const result = await fetchMeteredTurnResult(apiKey, domain, signal);
+  return result.servers;
 }
 
 export interface ResolveIceServersOverrides {
@@ -126,9 +182,16 @@ export interface ResolveIceServersOverrides {
   meteredDomain?: string;
 }
 
-export async function resolveIceServers(
+export interface IceServersResult {
+  iceServers: RTCIceServer[];
+  usesTurn: boolean;
+  meteredTurnStatus: MeteredTurnStatus;
+  meteredError: string | null;
+}
+
+export async function getIceServers(
   overrides?: ResolveIceServersOverrides,
-): Promise<{ iceServers: RTCIceServer[]; usesTurn: boolean }> {
+): Promise<IceServersResult> {
   const turnJson =
     overrides?.turnServersJson !== undefined
       ? overrides.turnServersJson
@@ -146,9 +209,14 @@ export async function resolveIceServers(
   const staticTurn = parseTurnServersJson(turnJson);
   merged.push(...staticTurn);
 
-  const trimmedMetered = meteredKey.trim();
-  if (trimmedMetered) {
-    const cacheKey = `${meteredDomain.trim()}|${trimmedMetered}`;
+  const trimmedMeteredKey = meteredKey.trim();
+  const isFullUrl = /^https?:\/\//i.test(trimmedMeteredKey);
+  const normalizedDomain = normalizeMeteredDomain(meteredDomain);
+  let meteredTurnStatus: MeteredTurnStatus = 'not-configured';
+  let meteredError: string | null = null;
+
+  if (trimmedMeteredKey && (isFullUrl || normalizedDomain)) {
+    const cacheKey = `${normalizedDomain}|${trimmedMeteredKey}`;
     const useCache = overrides === undefined;
     if (
       useCache &&
@@ -157,20 +225,36 @@ export async function resolveIceServers(
       cachedMeteredServers.expiresAt > Date.now()
     ) {
       merged.push(...cachedMeteredServers.servers);
+      meteredTurnStatus = hasTurnServer(cachedMeteredServers.servers)
+        ? 'loaded'
+        : 'fallback';
+      if (meteredTurnStatus === 'fallback') {
+        meteredError = 'Metered TURN sem endpoints turn:';
+      }
     } else {
-      const dynamicServers = await fetchMeteredTurnServers(
-        trimmedMetered,
-        meteredDomain,
+      const result = await fetchMeteredTurnResult(
+        trimmedMeteredKey,
+        normalizedDomain,
       );
-      if (dynamicServers.length > 0) {
-        if (useCache) {
-          cachedMeteredServers = {
-            cacheKey,
-            servers: dynamicServers,
-            expiresAt: Date.now() + METERED_CACHE_TTL_MS,
-          };
+      if (result.ok && result.servers.length > 0) {
+        if (hasTurnServer(result.servers)) {
+          if (useCache) {
+            cachedMeteredServers = {
+              cacheKey,
+              servers: result.servers,
+              expiresAt: Date.now() + METERED_CACHE_TTL_MS,
+            };
+          }
+          merged.push(...result.servers);
+          meteredTurnStatus = 'loaded';
+        } else {
+          merged.push(...result.servers);
+          meteredTurnStatus = 'fallback';
+          meteredError = 'Metered retornou apenas STUN';
         }
-        merged.push(...dynamicServers);
+      } else {
+        meteredTurnStatus = 'fallback';
+        meteredError = result.error ?? 'Metered TURN indisponível';
       }
     }
   }
@@ -178,8 +262,12 @@ export async function resolveIceServers(
   return {
     iceServers: merged,
     usesTurn: hasTurnServer(merged),
+    meteredTurnStatus,
+    meteredError,
   };
 }
+
+export const resolveIceServers = getIceServers;
 
 export interface TransportCallbacks {
   onStatusChange: (status: ConnectionStatus, errorMessage?: string) => void;
@@ -349,6 +437,7 @@ export class PeerJsRoomTransport implements RoomTransport {
       signalingState: 'idle',
       iceState: 'idle',
       iceTransportMode: 'STUN',
+      meteredTurnStatus: 'idle',
       phaseLabel: 'Preparando conexão...',
       lastError: null,
     };
@@ -527,59 +616,71 @@ export class PeerJsRoomTransport implements RoomTransport {
       this.emitDiagnostics({
         signalingState: 'connecting',
         iceState: 'idle',
-        phaseLabel: 'Conectando ao servidor...',
+        meteredTurnStatus: 'loading',
+        phaseLabel: 'Obtendo servidores de conexão...',
         lastError: null,
       });
       this.callbacks.onStatusChange('connecting');
     } else {
       this.emitDiagnostics({
         signalingState: 'connecting',
+        meteredTurnStatus: 'loading',
         phaseLabel: 'Reabrindo sala como Host...',
       });
     }
 
-    if (this.role === 'guest') {
-      this.startGuestConnectionTimeout(true);
-    }
+    void getIceServers().then(
+      ({ iceServers, usesTurn, meteredTurnStatus, meteredError }) => {
+        if (this.destroyed || gen !== this.startGeneration) return;
 
-    void resolveIceServers().then(({ iceServers, usesTurn }) => {
-      if (this.destroyed || gen !== this.startGeneration) return;
-
-      this.emitDiagnostics({
-        iceTransportMode: usesTurn ? 'STUN + TURN' : 'STUN',
-      });
-
-      const peer = new Peer(this.effectivePeerId, {
-        debug: 0,
-        config: {
-          iceServers,
-        },
-      });
-
-      this.peer = peer;
-
-      peer.on('open', () => {
-        if (this.destroyed || this.peer !== peer) return;
-        this.reconnectAttempt = 0;
-        this.hostIdRetryCount = 0;
         this.emitDiagnostics({
-          signalingState: 'open',
-          lastError: null,
+          iceTransportMode: usesTurn ? 'STUN + TURN' : 'STUN',
+          meteredTurnStatus,
+          phaseLabel:
+            this.hostIdRetryCount === 0
+              ? 'Conectando ao servidor...'
+              : 'Reabrindo sala como Host...',
+          ...(meteredError ? { lastError: meteredError } : {}),
         });
-        if (this.role === 'host') {
-          this.emitDiagnostics({
-            phaseLabel: 'Sala aberta (aguardando leitores)',
-          });
-          this.callbacks.onStatusChange('connected');
-          this.startHostHeartbeat();
-        } else {
-          this.emitDiagnostics({
-            phaseLabel: `Procurando Host (${this.roomCode})...`,
-          });
-          this.callbacks.onStatusChange('connecting');
-          this.dialHost();
+
+        if (this.role === 'guest') {
+          this.startGuestConnectionTimeout(true);
         }
-      });
+
+        const peer = new Peer(this.effectivePeerId, {
+          debug: 0,
+          config: {
+            iceServers,
+            iceTransportPolicy: 'all',
+          },
+        });
+
+        this.peer = peer;
+
+        peer.on('open', () => {
+          if (this.destroyed || this.peer !== peer) return;
+          this.reconnectAttempt = 0;
+          this.hostIdRetryCount = 0;
+          this.emitDiagnostics({
+            signalingState: 'open',
+            ...(this.diagnostics.meteredTurnStatus === 'fallback'
+              ? {}
+              : { lastError: null }),
+          });
+          if (this.role === 'host') {
+            this.emitDiagnostics({
+              phaseLabel: 'Sala aberta (aguardando leitores)',
+            });
+            this.callbacks.onStatusChange('connected');
+            this.startHostHeartbeat();
+          } else {
+            this.emitDiagnostics({
+              phaseLabel: `Conectando ao Host (${this.roomCode})...`,
+            });
+            this.callbacks.onStatusChange('connecting');
+            this.dialHost();
+          }
+        });
 
       peer.on('connection', (conn) => {
         if (this.role !== 'host' || this.destroyed || this.peer !== peer) {
@@ -738,7 +839,7 @@ export class PeerJsRoomTransport implements RoomTransport {
     this.startGuestConnectionTimeout();
     this.emitDiagnostics({
       iceState: 'new',
-      phaseLabel: 'Negociando conexão P2P...',
+      phaseLabel: `Conectando ao Host (${this.roomCode})...`,
     });
 
     const conn = this.peer.connect(hostPeerId, {
@@ -1190,10 +1291,15 @@ export class PeerJsRoomTransport implements RoomTransport {
       return;
     }
     if (this.peer.disconnected) {
+      this.emitDiagnostics({
+        signalingState: 'connecting',
+        phaseLabel: 'Reconectando sinalização...',
+      });
       try {
         this.peer.reconnect();
       } catch {
-        // ignore
+        this.start();
+        return;
       }
     }
     if (

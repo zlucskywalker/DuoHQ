@@ -136,10 +136,22 @@ describe('p2p ICE configuration and PeerJsRoomTransport handshake', () => {
     expect(urls).toContain('stun:stun.cloudflare.com:3478');
   });
 
-  it('parses static TURN JSON and dynamic Metered TURN credentials with STUN fallback', async () => {
-    const { parseTurnServersJson, hasTurnServer, resolveIceServers } = await import(
-      '@/services/p2p'
+  it('normalizes Metered domain and handles dynamic TURN credentials, missing domain, and 5s timeout fallback', async () => {
+    const {
+      normalizeMeteredDomain,
+      parseTurnServersJson,
+      hasTurnServer,
+      getIceServers,
+    } = await import('@/services/p2p');
+
+    expect(normalizeMeteredDomain('https://duohq.metered.live/')).toBe(
+      'duohq.metered.live',
     );
+    expect(normalizeMeteredDomain('http://duohq.metered.live/extra/path')).toBe(
+      'duohq.metered.live',
+    );
+    expect(normalizeMeteredDomain('  duohq  ')).toBe('duohq.metered.live');
+    expect(normalizeMeteredDomain('   ')).toBe('');
 
     expect(parseTurnServersJson('invalid-json')).toEqual([]);
     const staticServers = parseTurnServersJson(
@@ -149,14 +161,29 @@ describe('p2p ICE configuration and PeerJsRoomTransport handshake', () => {
     );
     expect(hasTurnServer(staticServers)).toBe(true);
 
-    const staticResolved = await resolveIceServers({
+    const staticResolved = await getIceServers({
       turnServersJson: JSON.stringify(staticServers),
       meteredApiKey: '',
+      meteredDomain: '',
     });
     expect(staticResolved.usesTurn).toBe(true);
+    expect(staticResolved.meteredTurnStatus).toBe('not-configured');
     expect(staticResolved.iceServers.length).toBeGreaterThanOrEqual(4);
 
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    // Missing domain must skip fetch and fall back to STUN
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const missingDomainResolved = await getIceServers({
+      turnServersJson: '',
+      meteredApiKey: 'only-key',
+      meteredDomain: '',
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(missingDomainResolved.usesTurn).toBe(false);
+    expect(missingDomainResolved.meteredTurnStatus).toBe('not-configured');
+    expect(missingDomainResolved.iceServers).toHaveLength(3);
+
+    // Valid domain + key cleans URL and returns loaded status
+    fetchSpy.mockResolvedValueOnce(
       new Response(
         JSON.stringify([
           { urls: 'turns:global.relay.metered.ca:443', username: 'm', credential: 'k' },
@@ -164,24 +191,54 @@ describe('p2p ICE configuration and PeerJsRoomTransport handshake', () => {
         { status: 200 },
       ),
     );
-    const meteredResolved = await resolveIceServers({
+    const meteredResolved = await getIceServers({
       turnServersJson: '',
-      meteredApiKey: 'test-key',
-      meteredDomain: 'my-app',
+      meteredApiKey: 'my-key',
+      meteredDomain: 'https://duohq.metered.live/',
     });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://duohq.metered.live/api/v1/turn/credentials?apiKey=my-key',
+      expect.objectContaining({ method: 'GET' }),
+    );
     expect(meteredResolved.usesTurn).toBe(true);
+    expect(meteredResolved.meteredTurnStatus).toBe('loaded');
+    expect(meteredResolved.meteredError).toBeNull();
 
-    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('offline'));
-    const fallbackResolved = await resolveIceServers({
+    // Network failure falls back cleanly to STUN with error reason
+    fetchSpy.mockRejectedValueOnce(new Error('offline'));
+    const fallbackResolved = await getIceServers({
       turnServersJson: '',
       meteredApiKey: 'test-key',
       meteredDomain: 'my-app',
     });
     expect(fallbackResolved.usesTurn).toBe(false);
+    expect(fallbackResolved.meteredTurnStatus).toBe('fallback');
+    expect(fallbackResolved.meteredError).toMatch(/offline/i);
     expect(fallbackResolved.iceServers).toHaveLength(3);
+
+    // 5s fetch timeout aborts and falls back to STUN
+    fetchSpy.mockImplementationOnce(
+      (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        }),
+    );
+    const timeoutPromise = getIceServers({
+      turnServersJson: '',
+      meteredApiKey: 'slow-key',
+      meteredDomain: 'duohq.metered.live',
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    const timedOutResolved = await timeoutPromise;
+    expect(timedOutResolved.usesTurn).toBe(false);
+    expect(timedOutResolved.meteredTurnStatus).toBe('fallback');
+    expect(timedOutResolved.meteredError).toMatch(/timeout \(5s\)/i);
   });
 
-  it('guest sends JOIN_REQUEST on open, waits for ROOM_STATE before connected, and normalizes roomCode', async () => {
+  it('guest sends JOIN_REQUEST on open, waits for ROOM_STATE before connected, uses iceTransportPolicy all, and normalizes roomCode', async () => {
     const { PeerJsRoomTransport } = await import('@/services/p2p');
     const statuses: ConnectionStatus[] = [];
     let latestDiag: ConnectionDiagnostics | null = null;
@@ -208,14 +265,22 @@ describe('p2p ICE configuration and PeerJsRoomTransport handshake', () => {
     transport.start();
     await vi.runAllTicks();
     expect(lastMockPeer).not.toBeNull();
+    expect(
+      (lastMockPeer!.options as { config?: RTCConfiguration }).config
+        ?.iceTransportPolicy,
+    ).toBe('all');
 
     // Open signaling
     lastMockPeer!.open = true;
     lastMockPeer!.emit('open', 'guest-ana');
-    expect(phases).toContain('Procurando Host (DUO-4821)...');
-    expect(latestDiag!.phaseLabel).toBe('Negociando conexão P2P...');
-    expect(phases.indexOf('Procurando Host (DUO-4821)...')).toBeLessThan(
-      phases.indexOf('Negociando conexão P2P...'),
+    expect(phases).toContain('Obtendo servidores de conexão...');
+    expect(phases).toContain('Conectando ao servidor...');
+    expect(phases).toContain('Conectando ao Host (DUO-4821)...');
+    expect(phases.indexOf('Obtendo servidores de conexão...')).toBeLessThan(
+      phases.indexOf('Conectando ao servidor...'),
+    );
+    expect(phases.indexOf('Conectando ao servidor...')).toBeLessThan(
+      phases.indexOf('Conectando ao Host (DUO-4821)...'),
     );
     expect(lastMockConn).not.toBeNull();
     expect(lastMockConn!.peer).toBe('sala-de-leitura-v1-duo-4821');

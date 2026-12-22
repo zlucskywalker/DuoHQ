@@ -112,6 +112,7 @@ export function useReadingRoom() {
     signalingState: 'idle',
     iceState: 'idle',
     iceTransportMode: 'STUN',
+    meteredTurnStatus: 'idle',
     phaseLabel: 'Preparando conexão...',
     lastError: null,
   }));
@@ -363,6 +364,7 @@ export function useReadingRoom() {
       signalingState: 'idle',
       iceState: 'idle',
       iceTransportMode: 'STUN',
+      meteredTurnStatus: 'idle',
       phaseLabel: 'Preparando conexão...',
       lastError: null,
     });

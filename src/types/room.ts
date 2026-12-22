@@ -36,11 +36,19 @@ export type IceState =
   | 'failed'
   | 'closed';
 
+export type MeteredTurnStatus =
+  | 'idle'
+  | 'loading'
+  | 'loaded'
+  | 'fallback'
+  | 'not-configured';
+
 export interface ConnectionDiagnostics {
   localPeerId: string;
   signalingState: SignalingState;
   iceState: IceState;
   iceTransportMode: 'STUN' | 'STUN + TURN';
+  meteredTurnStatus: MeteredTurnStatus;
   phaseLabel: string;
   lastError: string | null;
 }

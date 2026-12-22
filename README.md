@@ -65,10 +65,10 @@ Copie `.env.example` para `.env.local`:
 ```env
 VITE_PUBLIC_URL=https://seu-usuario.github.io/DuoHQ
 VITE_GOOGLE_DRIVE_API_KEY=sua_chave_google_drive_api_v3
-# Opcional: TURN para redes 4G/5G ou Wi-Fi restritos
+# Opcional: TURN dinâmico do Metered.ca para conectar 4G/5G com Wi-Fi
+VITE_METERED_DOMAIN=seu-app.metered.live
+VITE_METERED_API_KEY=sua_chave_metered
 VITE_TURN_SERVERS_JSON=
-VITE_METERED_API_KEY=
-VITE_METERED_DOMAIN=
 ```
 
 ---
@@ -79,7 +79,7 @@ VITE_METERED_DOMAIN=
 2. Em **Settings → Secrets and variables → Actions → Variables**, defina:
    - `VITE_PUBLIC_URL` (ex.: `https://zlucskywalker.github.io/DuoHQ`).
    - `VITE_GOOGLE_DRIVE_API_KEY` *(necessária para arquivos e pastas do Google Drive)*.
-   - `VITE_TURN_SERVERS_JSON` *(opcional)* — array JSON de servidores TURN (`RTCIceServer[]`) ou `VITE_METERED_API_KEY` *(opcional)* + `VITE_METERED_DOMAIN` para conexões P2P confiáveis entre redes 4G/5G e Wi-Fi diferentes.
-3. No app, toque no ícone de participantes/status no topo para abrir o painel de **Diagnóstico P2P** (Peer local, signaling, estado ICE, STUN/TURN e último erro).
+   - `VITE_METERED_DOMAIN` *(ex.: `seu-app.metered.live`)* e `VITE_METERED_API_KEY` *(opcional, recomendado para conexões P2P confiáveis entre 4G/5G e Wi-Fi via `getIceServers()`)* — ou `VITE_TURN_SERVERS_JSON` (array JSON `RTCIceServer[]`).
+3. No app, toque no ícone de participantes/status no topo para abrir o painel de **Diagnóstico P2P** (Peer local, signaling, estado ICE, status do TURN Metered e último erro).
 4. Push na `main` dispara `.github/workflows/deploy-pages.yml`.
 5. Tags `v*` (ou disparo manual em **Actions → Build Android APK**) geram `sala-de-leitura.apk` via Capacitor + Gradle em uma GitHub Release.
