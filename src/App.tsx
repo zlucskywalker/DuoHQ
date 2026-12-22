@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, Loader2, MessageSquare, X } from 'lucide-react';
+import { Bookmark, Check, Copy, Loader2, MessageSquare, X } from 'lucide-react';
 import { DocumentSourcePicker } from '@/components/DocumentSourcePicker';
+import { EditionDrawer } from '@/components/EditionDrawer';
 import { HomeScreen } from '@/components/HomeScreen';
 import { PageNavigator } from '@/components/PageNavigator';
 import { Reader, type ReaderHandle } from '@/components/Reader';
@@ -8,7 +9,13 @@ import { RoomChat } from '@/components/RoomChat';
 import { RoomTopBar } from '@/components/RoomTopBar';
 import { TransferOverlay } from '@/components/TransferOverlay';
 import { useReadingRoom } from '@/hooks/useReadingRoom';
-import { buildInviteUrl, parseRoomParamsFromSearch } from '@/utils/inviteLink';
+import {
+  buildInviteUrl,
+  buildProgressUrl,
+  parseUrlStateFromSearch,
+  syncBrowserUrl,
+  type DriveBookmarkTarget,
+} from '@/utils/inviteLink';
 
 async function copyText(text: string): Promise<boolean> {
   try {
@@ -36,38 +43,102 @@ async function copyText(text: string): Promise<boolean> {
 }
 
 export function App() {
-  const initialParams = useMemo(() => {
+  const initialUrlState = useMemo(() => {
     if (typeof window === 'undefined') {
-      return { roomCode: null };
+      return {
+        roomCode: null,
+        driveFolderId: null,
+        driveFileId: null,
+        edition: 1,
+        page: 1,
+      };
     }
-    return parseRoomParamsFromSearch(window.location.search);
+    return parseUrlStateFromSearch(window.location.search);
   }, []);
+
+  const initialBookmark: DriveBookmarkTarget | null = useMemo(() => {
+    if (initialUrlState.roomCode) return null;
+    if (initialUrlState.driveFolderId) {
+      return {
+        kind: 'folder',
+        folderId: initialUrlState.driveFolderId,
+        edition: initialUrlState.edition,
+        page: initialUrlState.page,
+      };
+    }
+    if (initialUrlState.driveFileId) {
+      return {
+        kind: 'file',
+        fileId: initialUrlState.driveFileId,
+        page: initialUrlState.page,
+      };
+    }
+    return null;
+  }, [initialUrlState]);
 
   const room = useReadingRoom();
   const [invitedRoomCode, setInvitedRoomCode] = useState<string | null>(
-    initialParams.roomCode,
+    initialUrlState.roomCode,
+  );
+  const [savedUrlBookmark, setSavedUrlBookmark] = useState<DriveBookmarkTarget | null>(
+    initialBookmark,
   );
   const [hudVisible, setHudVisible] = useState(true);
   const [showPickerModal, setShowPickerModal] = useState(false);
   const [inviteCopied, setInviteCopied] = useState(false);
   const [zoomScale, setZoomScale] = useState(1);
   const [isChatOpen, setIsChatOpen] = useState(false);
+  const [isEditionsOpen, setIsEditionsOpen] = useState(false);
   const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [chatToast, setChatToast] = useState<{ sender: string; text: string } | null>(null);
+  const [progressToast, setProgressToast] = useState<string | null>(null);
   const lastSeenMessageIdRef = useRef<string | null>(null);
   const chatToastTimerRef = useRef<number | null>(null);
+  const progressToastTimerRef = useRef<number | null>(null);
   const readerRef = useRef<ReaderHandle | null>(null);
+
+  const sourceType = room.roomState?.sourceType;
+  const driveFolderId = room.roomState?.driveFolderId ?? null;
+  const driveFileId = room.roomState?.activeDocument?.driveFileId ?? null;
+  const playlist = room.roomState?.playlist ?? [];
+  const activeEditionIndex = room.roomState?.activeEditionIndex ?? 0;
+  const currentPage = room.roomState?.currentPage ?? 1;
+
+  const progressBookmark: DriveBookmarkTarget | null = useMemo(() => {
+    if (sourceType === 'drive-folder' && driveFolderId) {
+      return {
+        kind: 'folder',
+        folderId: driveFolderId,
+        edition: activeEditionIndex + 1,
+        page: currentPage,
+      };
+    }
+    if (sourceType === 'drive-file' && driveFileId) {
+      return {
+        kind: 'file',
+        fileId: driveFileId,
+        page: currentPage,
+      };
+    }
+    return null;
+  }, [sourceType, driveFolderId, driveFileId, activeEditionIndex, currentPage]);
 
   const inviteUrl = useMemo(() => {
     if (!room.roomCode) return '';
-    return buildInviteUrl(room.roomCode);
-  }, [room.roomCode]);
+    return buildInviteUrl(room.roomCode, {
+      driveFolderId: progressBookmark?.kind === 'folder' ? progressBookmark.folderId : null,
+      driveFileId: progressBookmark?.kind === 'file' ? progressBookmark.fileId : null,
+      edition: progressBookmark?.kind === 'folder' ? progressBookmark.edition : undefined,
+      page: progressBookmark ? progressBookmark.page : undefined,
+    });
+  }, [room.roomCode, progressBookmark]);
 
-  // Sempre mostra a barra superior quando estiver no Modo Rolagem, sem documento ou com o chat aberto
+  // Sempre mostra a barra superior quando estiver no Modo Rolagem, sem documento ou com painéis abertos
   const effectiveHudVisible =
     !room.activeDocument ||
     room.roomState?.readingMode === 'scroll' ||
     isChatOpen ||
+    isEditionsOpen ||
     hudVisible;
 
   useEffect(() => {
@@ -76,12 +147,18 @@ export function App() {
       setShowPickerModal(false);
       setZoomScale(1);
       setIsChatOpen(false);
+      setIsEditionsOpen(false);
       setUnreadChatCount(0);
       setChatToast(null);
+      setProgressToast(null);
       lastSeenMessageIdRef.current = null;
       if (chatToastTimerRef.current !== null) {
         window.clearTimeout(chatToastTimerRef.current);
         chatToastTimerRef.current = null;
+      }
+      if (progressToastTimerRef.current !== null) {
+        window.clearTimeout(progressToastTimerRef.current);
+        progressToastTimerRef.current = null;
       }
     }
   }, [room.inRoom]);
@@ -139,6 +216,9 @@ export function App() {
       if (chatToastTimerRef.current !== null) {
         window.clearTimeout(chatToastTimerRef.current);
       }
+      if (progressToastTimerRef.current !== null) {
+        window.clearTimeout(progressToastTimerRef.current);
+      }
     };
   }, []);
 
@@ -152,9 +232,60 @@ export function App() {
     return ok;
   };
 
+  const handleCopyProgressLink = () => {
+    if (!progressBookmark) return;
+    const url = buildProgressUrl(progressBookmark);
+    void copyText(url).then((ok) => {
+      if (!ok) return;
+      const msg =
+        progressBookmark.kind === 'folder'
+          ? `Link salvo! Abra depois para continuar da edição ${progressBookmark.edition}, página ${progressBookmark.page}.`
+          : `Link salvo! Abra depois para continuar da página ${progressBookmark.page}.`;
+      setProgressToast(msg);
+      if (progressToastTimerRef.current !== null) {
+        window.clearTimeout(progressToastTimerRef.current);
+      }
+      progressToastTimerRef.current = window.setTimeout(() => {
+        progressToastTimerRef.current = null;
+        setProgressToast(null);
+      }, 4200);
+    });
+  };
+
+  const handleToggleChat = () => {
+    setIsChatOpen((prev) => {
+      const next = !prev;
+      if (next && typeof window !== 'undefined' && window.innerWidth < 1024) {
+        setIsEditionsOpen(false);
+      }
+      return next;
+    });
+  };
+
+  const handleToggleEditions = () => {
+    setIsEditionsOpen((prev) => {
+      const next = !prev;
+      if (next && typeof window !== 'undefined' && window.innerWidth < 1024) {
+        setIsChatOpen(false);
+      }
+      return next;
+    });
+  };
+
   const handleLeaveRoom = () => {
     room.leaveRoom();
     setInvitedRoomCode(null);
+    setSavedUrlBookmark(null);
+  };
+
+  const handleResumeFromUrl = (target: DriveBookmarkTarget) => {
+    setSavedUrlBookmark(null);
+    room.createRoomAndResumeDrive({
+      driveFolderId: target.kind === 'folder' ? target.folderId : null,
+      driveFileId: target.kind === 'file' ? target.fileId : null,
+      edition: target.kind === 'folder' ? target.edition : 1,
+      page: target.page,
+    });
   };
 
   if (!room.inRoom || !room.role) {
@@ -163,17 +294,22 @@ export function App() {
         nickname={room.nickname}
         onNicknameChange={room.setNickname}
         initialRoomCode={invitedRoomCode}
+        savedUrlBookmark={savedUrlBookmark}
+        isGoogleDriveConfigured={room.isGoogleDriveConfigured}
         errorMessage={room.errorMessage}
         savedHostedRooms={room.savedHostedRooms}
         onCreateRoom={room.createRoom}
+        onResumeFromUrl={handleResumeFromUrl}
         onReopenHostRoom={room.reopenHostRoom}
         onJoinRoom={room.joinRoom}
         onForgetHostedRoom={room.forgetHostedRoom}
         onDismissInvite={() => {
           setInvitedRoomCode(null);
-          if (typeof window !== 'undefined' && window.location.search) {
-            window.history.replaceState({}, '', window.location.pathname);
-          }
+          syncBrowserUrl({});
+        }}
+        onDismissUrlBookmark={() => {
+          setSavedUrlBookmark(null);
+          syncBrowserUrl({});
         }}
       />
     );
@@ -181,7 +317,6 @@ export function App() {
 
   const participants = room.roomState?.participants ?? [];
   const readingMode = room.roomState?.readingMode ?? 'page';
-  const currentPage = room.roomState?.currentPage ?? 1;
   const chatDisabled = room.role === 'guest' && room.connectionStatus !== 'connected';
 
   return (
@@ -195,15 +330,21 @@ export function App() {
         readingMode={readingMode}
         hasDocument={Boolean(room.activeDocument)}
         documentName={room.activeDocument?.name}
+        playlistLength={playlist.length}
+        activeEditionIndex={activeEditionIndex}
+        isEditionsOpen={isEditionsOpen}
+        canCopyProgressLink={Boolean(progressBookmark)}
         wakeLockActive={room.wakeLock.locked}
         zoomScale={zoomScale}
         isChatOpen={isChatOpen}
         unreadChatCount={unreadChatCount}
         onLeave={handleLeaveRoom}
         onCopyInvite={handleCopyInvite}
+        onCopyProgressLink={handleCopyProgressLink}
         onModeChange={room.setReadingMode}
         onOpenDocumentPicker={() => setShowPickerModal(true)}
-        onToggleChat={() => setIsChatOpen((prev) => !prev)}
+        onToggleEditions={handleToggleEditions}
+        onToggleChat={handleToggleChat}
         onZoomIn={() => readerRef.current?.zoomIn()}
         onZoomOut={() => readerRef.current?.zoomOut()}
         onZoomReset={() => readerRef.current?.resetZoom()}
@@ -220,6 +361,49 @@ export function App() {
           >
             <X className="h-4 w-4" />
           </button>
+        </div>
+      )}
+
+      {/* Aviso de retomada de leitura local */}
+      {room.pendingLocalResume && room.activeDocument && !room.documentError && (
+        <div
+          id="local-resume-banner"
+          className="fixed top-16 inset-x-4 max-w-md mx-auto z-40 rounded-xl backdrop-blur-md bg-[#161920]/96 border border-[#e2a856]/35 px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs shadow-xl"
+        >
+          <span className="text-[#e8eaef]">
+            Você parou na página{' '}
+            <strong className="text-[#e2a856]">{room.pendingLocalResume.page}</strong> de{' '}
+            {room.pendingLocalResume.totalPages}.
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              id="accept-local-resume-btn"
+              type="button"
+              onClick={room.acceptLocalResume}
+              className="h-8 px-3 rounded-lg bg-[#e2a856] hover:bg-[#eab66b] text-[#0f1115] font-semibold cursor-pointer"
+            >
+              Retomar
+            </button>
+            <button
+              type="button"
+              onClick={room.dismissLocalResume}
+              className="h-8 px-2.5 rounded-lg text-[#a0a7b5] hover:text-[#e8eaef] hover:bg-white/[0.06] cursor-pointer"
+            >
+              Ignorar
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmação de link "Onde paramos" copiado */}
+      {progressToast && (
+        <div
+          id="progress-copied-toast"
+          role="status"
+          className="fixed top-16 inset-x-4 max-w-md mx-auto z-50 rounded-xl backdrop-blur-md bg-[#122019]/96 border border-[#4ade80]/30 px-4 py-3 flex items-center gap-2.5 text-xs text-[#bbf7d0] shadow-xl"
+        >
+          <Bookmark className="h-4 w-4 text-[#4ade80] shrink-0" />
+          <span className="leading-relaxed">{progressToast}</span>
         </div>
       )}
 
@@ -274,7 +458,7 @@ export function App() {
               ) : (
                 <>
                   <Copy className="h-4 w-4 text-[#e2a856]" />
-                  Copiar Link de Convite
+                  Convidar para sala
                 </>
               )}
             </button>
@@ -292,7 +476,7 @@ export function App() {
               <DocumentSourcePicker
                 isGoogleDriveConfigured={room.isGoogleDriveConfigured}
                 isLoading={room.isLoadingDocument}
-                onPickLocalFile={(file) => void room.selectLocalFile(file)}
+                onPickLocalFiles={(files) => void room.selectLocalFiles(files)}
                 onLoadDriveLink={room.loadFromGoogleDrive}
               />
             ) : (
@@ -333,7 +517,7 @@ export function App() {
         </main>
       )}
 
-      {/* Modal para Host trocar documento (dispositivo ou Google Drive) */}
+      {/* Modal para Host trocar documento/pasta (dispositivo ou Google Drive) */}
       {room.role === 'host' && showPickerModal && (
         <div
           id="document-picker-modal"
@@ -349,7 +533,7 @@ export function App() {
                 className="text-lg font-medium text-[#f4f5f8]"
                 style={{ fontFamily: 'var(--font-display)' }}
               >
-                Abrir documento na sala
+                Abrir documento ou pasta
               </h2>
               <button
                 id="close-picker-modal-btn"
@@ -365,9 +549,9 @@ export function App() {
             <DocumentSourcePicker
               isGoogleDriveConfigured={room.isGoogleDriveConfigured}
               isLoading={room.isLoadingDocument}
-              onPickLocalFile={(file) => {
+              onPickLocalFiles={(files) => {
                 setShowPickerModal(false);
-                void room.selectLocalFile(file);
+                void room.selectLocalFiles(files);
               }}
               onLoadDriveLink={async (link) => {
                 const ok = await room.loadFromGoogleDrive(link);
@@ -390,8 +574,13 @@ export function App() {
           turnEpoch={room.roomState?.turnEpoch ?? 0}
           lastTurnDirection={room.roomState?.lastTurnDirection ?? null}
           votingSummary={room.votingSummary}
+          role={room.role}
+          hasNextEdition={room.votingSummary.hasNextEdition}
+          canCopyProgressLink={Boolean(progressBookmark)}
           onVote={room.toggleVote}
           onClearVote={room.clearVote}
+          onNextEdition={() => void room.advanceToNextEdition()}
+          onCopyProgressLink={handleCopyProgressLink}
           hudVisible={effectiveHudVisible}
           onToggleHud={() => setHudVisible((prev) => !prev)}
           onZoomScaleChange={setZoomScale}
@@ -407,6 +596,27 @@ export function App() {
           onBackToPageMode={() => room.setReadingMode('page')}
         />
       )}
+
+      {/* Lista de edições (pastas do Drive e playlists locais) */}
+      <EditionDrawer
+        open={isEditionsOpen && playlist.length > 0}
+        role={room.role}
+        sourceType={sourceType}
+        folderName={room.roomState?.driveFolderName}
+        playlist={playlist}
+        activeEditionIndex={activeEditionIndex}
+        currentPage={currentPage}
+        isLoading={room.isLoadingDocument}
+        canCopyProgressLink={Boolean(progressBookmark)}
+        onSelectEdition={(idx) => {
+          void room.selectEdition(idx, 1);
+          if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+            setIsEditionsOpen(false);
+          }
+        }}
+        onCopyProgressLink={handleCopyProgressLink}
+        onClose={() => setIsEditionsOpen(false)}
+      />
 
       {/* Chat em tempo real (efêmero, apenas em memória) */}
       <RoomChat

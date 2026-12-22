@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   downloadDriveFile,
+  DRIVE_FOLDER_MIME,
   extractDriveFileId,
   fetchDriveFileMetadata,
+  listDriveFolderFiles,
+  parseDriveTarget,
+  resolveDriveResource,
 } from '@/services/googleDrive';
 
 describe('googleDrive service', () => {
@@ -10,31 +14,32 @@ describe('googleDrive service', () => {
     vi.restoreAllMocks();
   });
 
-  it('extracts file IDs from supported Google Drive URLs and raw IDs', () => {
+  it('extracts file and folder targets from Google Drive URLs and raw IDs', () => {
     const id = '1AbCdEfGhIjKlMnOpQrStUvWxYz012345';
     expect(
-      extractDriveFileId(`https://drive.google.com/file/d/${id}/view?usp=sharing`),
-    ).toBe(id);
+      parseDriveTarget(`https://drive.google.com/drive/folders/${id}?usp=sharing`),
+    ).toEqual({ id, hint: 'folder' });
     expect(
-      extractDriveFileId(`https://drive.google.com/file/d/${id}/preview`),
-    ).toBe(id);
+      parseDriveTarget(`https://drive.google.com/drive/u/0/folders/${id}`),
+    ).toEqual({ id, hint: 'folder' });
     expect(
-      extractDriveFileId(`https://drive.google.com/open?id=${id}`),
-    ).toBe(id);
+      parseDriveTarget(`https://drive.google.com/file/d/${id}/view?usp=sharing`),
+    ).toEqual({ id, hint: 'file' });
     expect(
-      extractDriveFileId(`https://drive.google.com/uc?id=${id}&export=download`),
-    ).toBe(id);
+      parseDriveTarget(`https://drive.google.com/open?id=${id}`),
+    ).toEqual({ id, hint: 'unknown' });
     expect(
-      extractDriveFileId(`https://drive.usercontent.google.com/download?id=${id}&export=download`),
-    ).toBe(id);
-    expect(extractDriveFileId(id)).toBe(id);
+      parseDriveTarget(`https://drive.google.com/uc?id=${id}&export=download`),
+    ).toEqual({ id, hint: 'file' });
+    expect(parseDriveTarget(id)).toEqual({ id, hint: 'unknown' });
 
+    expect(extractDriveFileId(`https://drive.google.com/drive/folders/${id}`)).toBe(id);
     expect(extractDriveFileId('')).toBeNull();
     expect(extractDriveFileId('curto')).toBeNull();
     expect(extractDriveFileId('https://example.com/file.pdf')).toBeNull();
   });
 
-  it('fetches and validates supported metadata (.pdf, .cbz, .epub)', async () => {
+  it('fetches and validates supported metadata (.pdf, .cbz, .cbr, .epub)', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response(
         JSON.stringify({
@@ -59,6 +64,117 @@ describe('googleDrive service', () => {
       size: 2048000,
       format: 'cbz',
     });
+  });
+
+  it('lists folder files with pagination, extension filtering, and natural numeric ordering', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            nextPageToken: 'tok-2',
+            files: [
+              { id: 'f10', name: 'Saga #10.CBR', mimeType: 'application/octet-stream', size: '500' },
+              { id: 'sub', name: 'Subpasta', mimeType: DRIVE_FOLDER_MIME },
+              { id: 'txt', name: 'notas.txt', mimeType: 'text/plain', size: '12' },
+              { id: 'f2', name: 'Saga #2.pdf', mimeType: 'application/pdf', size: '200' },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            files: [
+              { id: 'f1', name: 'Saga #1.cbz', mimeType: 'application/octet-stream', size: '100' },
+              { id: 'f3', name: 'Saga #3.epub', mimeType: 'application/epub+zip', size: '300' },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+
+    const files = await listDriveFolderFiles('1FolderId123456', 'test-api-key');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][0]).toContain('pageToken=tok-2');
+    expect(files.map((f) => [f.name, f.format])).toEqual([
+      ['Saga #1.cbz', 'cbz'],
+      ['Saga #2.pdf', 'pdf'],
+      ['Saga #3.epub', 'epub'],
+      ['Saga #10.CBR', 'cbr'],
+    ]);
+  });
+
+  it('throws clear Portuguese errors for empty folders and 403/404 folders', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          files: [{ id: 'sub1', name: 'Extras', mimeType: DRIVE_FOLDER_MIME }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    await expect(
+      listDriveFolderFiles('1EmptyFolder1234', 'test-api-key'),
+    ).rejects.toThrow(/subpastas/i);
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { code: 403, message: 'Forbidden' } }), {
+        status: 403,
+      }),
+    );
+    await expect(
+      listDriveFolderFiles('1PrivateFolder123', 'test-api-key'),
+    ).rejects.toThrow(/pasta está compartilhada como "Qualquer pessoa com o link"/);
+  });
+
+  it('resolves raw ID automatically into folder or single file', async () => {
+    const folderId = '1RawFolderId123456';
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: folderId,
+            name: 'Coleção Completa',
+            mimeType: DRIVE_FOLDER_MIME,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            files: [{ id: 'f1', name: 'Vol 1.pdf', mimeType: 'application/pdf', size: '100' }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+
+    const resolvedFolder = await resolveDriveResource(folderId, 'test-api-key');
+    expect(resolvedFolder.kind).toBe('folder');
+    if (resolvedFolder.kind === 'folder') {
+      expect(resolvedFolder.folderName).toBe('Coleção Completa');
+      expect(resolvedFolder.files).toHaveLength(1);
+    }
+
+    const fileId = '1RawFileId12345678';
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: fileId,
+          name: 'Edicao Especial.cbr',
+          mimeType: 'application/octet-stream',
+          size: '4096',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    const resolvedFile = await resolveDriveResource(fileId, 'test-api-key');
+    expect(resolvedFile.kind).toBe('file');
+    if (resolvedFile.kind === 'file') {
+      expect(resolvedFile.file.format).toBe('cbr');
+    }
   });
 
   it('rejects unsupported file formats from Google Drive', async () => {

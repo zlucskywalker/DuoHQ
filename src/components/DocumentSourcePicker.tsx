@@ -1,17 +1,22 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   CloudDownload,
   FileUp,
+  FolderOpen,
   HardDrive,
   Loader2,
 } from 'lucide-react';
-import { extractDriveFileId } from '@/services/googleDrive';
+import { parseDriveTarget } from '@/services/googleDrive';
+import { supportsDirectoryPicker } from '@/utils/playlistUtils';
+
+const ACCEPTED_FILES =
+  '.pdf,.cbz,.cbr,.epub,application/pdf,application/epub+zip,application/vnd.comicbook+zip,application/vnd.comicbook-rar,application/x-rar-compressed,application/octet-stream';
 
 interface DocumentSourcePickerProps {
   isGoogleDriveConfigured: boolean;
   isLoading: boolean;
-  onPickLocalFile: (file: File) => void;
+  onPickLocalFiles: (files: FileList | File[]) => void;
   onLoadDriveLink: (link: string) => Promise<boolean> | boolean | void;
   onActionStart?: () => void;
 }
@@ -19,7 +24,7 @@ interface DocumentSourcePickerProps {
 export function DocumentSourcePicker({
   isGoogleDriveConfigured,
   isLoading,
-  onPickLocalFile,
+  onPickLocalFiles,
   onLoadDriveLink,
   onActionStart,
 }: DocumentSourcePickerProps) {
@@ -27,15 +32,17 @@ export function DocumentSourcePicker({
   const [driveInput, setDriveInput] = useState('');
   const [driveValidationError, setDriveValidationError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const canPickFolder = useMemo(() => supportsDirectoryPicker(), []);
 
   const handleDriveSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (!isGoogleDriveConfigured || isLoading) return;
 
-    const fileId = extractDriveFileId(driveInput);
-    if (!fileId) {
+    const target = parseDriveTarget(driveInput);
+    if (!target) {
       setDriveValidationError(
-        'Link ou ID inválido. Cole um link compartilhado do Google Drive (ex: drive.google.com/file/d/.../view).',
+        'Link ou ID inválido. Cole o link de um arquivo ou pasta compartilhada do Google Drive.',
       );
       return;
     }
@@ -95,19 +102,21 @@ export function DocumentSourcePicker({
         </button>
       </div>
 
-      {/* Aba: Arquivo local via P2P */}
+      {/* Aba: Arquivo(s) ou pasta local via P2P */}
       {sourceTab === 'device' && (
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           <input
             ref={fileInputRef}
+            id="local-files-input"
             type="file"
-            accept=".pdf,.cbz,.epub,application/pdf,application/epub+zip,application/vnd.comicbook+zip,application/zip"
+            multiple
+            accept={ACCEPTED_FILES}
             className="hidden"
             onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) {
+              const files = e.target.files;
+              if (files && files.length > 0) {
                 onActionStart?.();
-                onPickLocalFile(file);
+                onPickLocalFiles(Array.from(files));
               }
               e.target.value = '';
             }}
@@ -120,12 +129,47 @@ export function DocumentSourcePicker({
             className="w-full h-12 rounded-xl bg-[#e2a856] hover:bg-[#eab66b] disabled:opacity-45 text-[#0f1115] font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
             <FileUp className="h-4.5 w-4.5" />
-            Escolher PDF, CBZ ou EPUB
+            Escolher arquivo(s)
           </button>
+
+          {canPickFolder && (
+            <>
+              <input
+                ref={folderInputRef}
+                id="local-folder-input"
+                type="file"
+                multiple
+                className="hidden"
+                {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+                onChange={(e) => {
+                  const files = e.target.files;
+                  if (files && files.length > 0) {
+                    onActionStart?.();
+                    onPickLocalFiles(Array.from(files));
+                  }
+                  e.target.value = '';
+                }}
+              />
+              <button
+                id="lobby-pick-folder-btn"
+                type="button"
+                disabled={isLoading}
+                onClick={() => folderInputRef.current?.click()}
+                className="w-full h-10 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] disabled:opacity-45 text-xs font-medium text-[#e8eaef] flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <FolderOpen className="h-4 w-4 text-[#e2a856]" />
+                Escolher pasta
+              </button>
+            </>
+          )}
+
+          <p className="text-[11px] text-[#8f96a6] leading-relaxed text-center pt-0.5">
+            Aceita .pdf, .cbz, .cbr e .epub. Apenas a edição aberta é enviada via P2P.
+          </p>
         </div>
       )}
 
-      {/* Aba: Link público do Google Drive */}
+      {/* Aba: Link público de arquivo ou pasta do Google Drive */}
       {sourceTab === 'drive' && (
         <form onSubmit={(e) => void handleDriveSubmit(e)} className="space-y-3">
           {!isGoogleDriveConfigured && (
@@ -142,7 +186,7 @@ export function DocumentSourcePicker({
 
           <div className="space-y-2">
             <label htmlFor="drive-link-input" className="sr-only">
-              Link compartilhado do Google Drive
+              Link compartilhado de arquivo ou pasta do Google Drive
             </label>
             <input
               id="drive-link-input"
@@ -153,7 +197,7 @@ export function DocumentSourcePicker({
                 setDriveInput(e.target.value);
                 if (driveValidationError) setDriveValidationError(null);
               }}
-              placeholder="https://drive.google.com/file/d/.../view"
+              placeholder="Cole o link de um arquivo ou pasta do Google Drive"
               autoCapitalize="off"
               autoCorrect="off"
               spellCheck={false}
@@ -187,11 +231,11 @@ export function DocumentSourcePicker({
           </button>
 
           <p className="text-[11px] text-[#8f96a6] leading-relaxed text-center">
-            O arquivo no Drive precisa estar compartilhado como{' '}
+            O arquivo ou pasta no Drive precisa estar compartilhado como{' '}
             <strong className="text-[#c7cdd9] font-medium">
               &apos;Qualquer pessoa com o link&apos;
-            </strong>
-            .
+            </strong>{' '}
+            (Leitor).
           </p>
         </form>
       )}

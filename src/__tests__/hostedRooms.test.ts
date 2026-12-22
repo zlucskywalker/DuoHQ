@@ -61,6 +61,9 @@ describe('hostedRooms storage helper', () => {
       roomCode: 'DUO-4821',
       lastPage: 4,
       updatedAt: 1000,
+      activeEditionIndex: 0,
+      driveFolderId: null,
+      driveFolderName: null,
       driveDocument: {
         fileId: 'drive-id-12345',
         fileName: 'HQ Teste.pdf',

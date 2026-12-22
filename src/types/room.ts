@@ -4,9 +4,11 @@ export type ReadingMode = 'page' | 'scroll';
 
 export type VoteDirection = 'next' | 'prev';
 
-export type DocumentFormat = 'pdf' | 'cbz' | 'epub';
+export type DocumentFormat = 'pdf' | 'cbz' | 'cbr' | 'epub';
 
 export type DocumentSource = 'p2p' | 'drive';
+
+export type RoomSourceType = 'drive-folder' | 'drive-file' | 'local-playlist';
 
 export type ParticipantDocumentStatus = 'ready' | 'downloading';
 
@@ -23,6 +25,13 @@ export interface Participant {
   isHost: boolean;
   documentStatus?: ParticipantDocumentStatus;
   connectedAt: number;
+}
+
+export interface PlaylistItem {
+  id?: string;
+  name: string;
+  size?: number;
+  mimeType?: string;
 }
 
 export interface ActiveDocumentMeta {
@@ -59,6 +68,12 @@ export interface SharedRoomState {
   hostId: string;
   participants: Participant[];
   activeDocument: ActiveDocumentMeta | null;
+  sourceType?: RoomSourceType;
+  driveFolderId?: string;
+  driveFolderName?: string;
+  playlist: PlaylistItem[];
+  activeEditionIndex: number;
+  pendingAdvanceEditionIndex?: number | null;
   readingMode: ReadingMode;
   currentPage: number;
   totalPages: number;
@@ -76,6 +91,8 @@ export interface VotingSummary {
   isSplit: boolean;
   canVotePrev: boolean;
   canVoteNext: boolean;
+  hasNextEdition: boolean;
+  isNextEditionVote: boolean;
   leadingDirection: VoteDirection | null;
   leadingCount: number;
 }

@@ -15,6 +15,9 @@ export interface SavedHostedRoom {
   roomCode: string;
   updatedAt: number;
   lastPage: number;
+  activeEditionIndex?: number;
+  driveFolderId?: string | null;
+  driveFolderName?: string | null;
   driveDocument?: SavedHostedDriveDoc | null;
 }
 
@@ -48,6 +51,20 @@ function sanitizeRoomEntry(value: unknown): SavedHostedRoom | null {
     typeof v.lastPage === 'number' && Number.isFinite(v.lastPage) && v.lastPage >= 1
       ? Math.round(v.lastPage)
       : 1;
+  const activeEditionIndex =
+    typeof v.activeEditionIndex === 'number' &&
+    Number.isFinite(v.activeEditionIndex) &&
+    v.activeEditionIndex >= 0
+      ? Math.round(v.activeEditionIndex)
+      : 0;
+  const driveFolderId =
+    typeof v.driveFolderId === 'string' && v.driveFolderId.trim().length > 0
+      ? v.driveFolderId.trim()
+      : null;
+  const driveFolderName =
+    typeof v.driveFolderName === 'string' && v.driveFolderName.trim().length > 0
+      ? v.driveFolderName.trim()
+      : null;
   const driveDocument =
     v.driveDocument === null
       ? null
@@ -59,6 +76,9 @@ function sanitizeRoomEntry(value: unknown): SavedHostedRoom | null {
     roomCode,
     updatedAt,
     lastPage,
+    activeEditionIndex,
+    driveFolderId,
+    driveFolderName,
     driveDocument,
   };
 }
@@ -123,6 +143,22 @@ export function saveHostedRoom(
   const nextPage =
     Number.isFinite(nextPageRaw) && nextPageRaw >= 1 ? Math.round(nextPageRaw) : 1;
 
+  const nextEditionRaw = entry.activeEditionIndex ?? existing?.activeEditionIndex ?? 0;
+  const nextEdition =
+    Number.isFinite(nextEditionRaw) && nextEditionRaw >= 0
+      ? Math.round(nextEditionRaw)
+      : 0;
+
+  const nextFolderId =
+    entry.driveFolderId !== undefined
+      ? entry.driveFolderId
+      : existing?.driveFolderId ?? null;
+
+  const nextFolderName =
+    entry.driveFolderName !== undefined
+      ? entry.driveFolderName
+      : existing?.driveFolderName ?? null;
+
   const nextDriveDoc =
     entry.driveDocument !== undefined
       ? entry.driveDocument
@@ -132,6 +168,9 @@ export function saveHostedRoom(
     roomCode: normalized,
     updatedAt: entry.updatedAt ?? Date.now(),
     lastPage: nextPage,
+    activeEditionIndex: nextEdition,
+    driveFolderId: nextFolderId,
+    driveFolderName: nextFolderName,
     driveDocument: nextDriveDoc,
   };
 

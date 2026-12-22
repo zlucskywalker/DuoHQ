@@ -11,9 +11,9 @@ import {
   TransformWrapper,
   type ReactZoomPanPinchContentRef,
 } from 'react-zoom-pan-pinch';
-import { ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
+import { ArrowRight, Bookmark, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
 import type { ParsedDocument } from '@/services/parsers';
-import type { VoteDirection, VotingSummary } from '@/types/room';
+import type { RoomRole, VoteDirection, VotingSummary } from '@/types/room';
 import { classifyTapZone, isShortTap } from '@/utils/gestureMath';
 
 export interface ReaderHandle {
@@ -28,8 +28,13 @@ interface ReaderProps {
   turnEpoch: number;
   lastTurnDirection: VoteDirection | null;
   votingSummary: VotingSummary;
+  role: RoomRole;
+  hasNextEdition?: boolean;
+  canCopyProgressLink?: boolean;
   onVote: (direction: VoteDirection) => void;
   onClearVote: () => void;
+  onNextEdition?: () => void;
+  onCopyProgressLink?: () => void;
   hudVisible?: boolean;
   onToggleHud: () => void;
   onZoomScaleChange?: (scale: number) => void;
@@ -42,8 +47,13 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     turnEpoch,
     lastTurnDirection,
     votingSummary,
+    role,
+    hasNextEdition = false,
+    canCopyProgressLink = false,
     onVote,
     onClearVote,
+    onNextEdition,
+    onCopyProgressLink,
     hudVisible = true,
     onToggleHud,
     onZoomScaleChange,
@@ -372,8 +382,8 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     }
   };
 
-  const currentCbzUrl =
-    parsedDoc.format === 'cbz'
+  const currentComicImageUrl =
+    parsedDoc.format === 'cbz' || parsedDoc.format === 'cbr'
       ? parsedDoc.imageUrls?.[currentPage - 1]
       : undefined;
 
@@ -389,7 +399,9 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     statusBadgeText = `Dividido • ← ${votingSummary.prevVotes} | ${votingSummary.nextVotes} →`;
     statusTone = 'split';
   } else if (votingSummary.leadingDirection === 'next') {
-    statusBadgeText = `Avançar ${votingSummary.nextVotes}/${votingSummary.participantCount}`;
+    statusBadgeText = votingSummary.isNextEditionVote
+      ? `Próx. edição ${votingSummary.nextVotes}/${votingSummary.participantCount}`
+      : `Avançar ${votingSummary.nextVotes}/${votingSummary.participantCount}`;
     statusTone = 'amber';
   } else if (votingSummary.leadingDirection === 'prev') {
     statusBadgeText = `Voltar ${votingSummary.prevVotes}/${votingSummary.participantCount}`;
@@ -452,12 +464,12 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
             </div>
           )}
 
-          {parsedDoc.format === 'cbz' && currentCbzUrl && (
+          {(parsedDoc.format === 'cbz' || parsedDoc.format === 'cbr') && currentComicImageUrl && (
             <div
               className={`w-full h-full min-w-0 min-h-0 flex items-center justify-center transition-[padding] duration-200 ${framePaddingClass}`}
             >
               <img
-                src={currentCbzUrl}
+                src={currentComicImageUrl}
                 alt={`Página ${currentPage}`}
                 draggable={false}
                 className="max-w-full max-h-full w-auto h-auto rounded-xs object-contain mx-auto block select-none shadow-[0_20px_60px_rgba(0,0,0,0.65)]"
@@ -545,9 +557,36 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
         </div>
       </div>
 
-      {/* Pílula compacta inferior: contador de votação, página e botão de resetar zoom */}
+      {/* Botão discreto para avançar edição quando o Host está na última página */}
+      {role === 'host' &&
+        hasNextEdition &&
+        currentPage >= parsedDoc.totalPages &&
+        onNextEdition && (
+          <div className="pointer-events-none fixed bottom-16 inset-x-0 z-30 flex items-center justify-center px-4 safe-bottom">
+            <button
+              id="next-edition-btn"
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onNextEdition();
+              }}
+              className="pointer-events-auto h-9 px-4 rounded-full backdrop-blur-md bg-[#e2a856] hover:bg-[#eab66b] text-[#0f1115] text-xs font-semibold flex items-center gap-1.5 shadow-xl transition-colors cursor-pointer"
+            >
+              Próxima edição
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+      {/* Pílula compacta inferior: contador de votação, página, marcador mobile e resetar zoom */}
       <div className="pointer-events-none fixed bottom-4 inset-x-0 z-30 flex items-center justify-center px-4 safe-bottom">
-        <div className="pointer-events-auto flex items-center gap-2 rounded-full backdrop-blur-md bg-[#0f1115]/82 border border-white/[0.09] px-3.5 py-1.5 shadow-lg">
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          onPointerUp={(e) => e.stopPropagation()}
+          className="pointer-events-auto flex items-center gap-2 rounded-full backdrop-blur-md bg-[#0f1115]/82 border border-white/[0.09] px-3.5 py-1.5 shadow-lg"
+        >
           <span className="font-mono text-xs text-[#c7cdd9]">
             {currentPage} / {parsedDoc.totalPages}
           </span>
@@ -567,6 +606,25 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
               >
                 {statusBadgeText}
               </span>
+            </>
+          )}
+
+          {canCopyProgressLink && onCopyProgressLink && (
+            <>
+              <span className="sm:hidden h-3 w-px bg-white/[0.14]" />
+              <button
+                id="mobile-copy-progress-btn"
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCopyProgressLink();
+                }}
+                aria-label="Copiar link de onde paramos"
+                title="Copiar link de onde paramos"
+                className="sm:hidden inline-flex items-center justify-center text-[#e2a856] hover:text-[#f3c677] transition-colors cursor-pointer"
+              >
+                <Bookmark className="h-3.5 w-3.5" />
+              </button>
             </>
           )}
 

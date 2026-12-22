@@ -2,7 +2,9 @@ import type {
   ActiveDocumentMeta,
   Participant,
   ParticipantDocumentStatus,
+  PlaylistItem,
   ReadingMode,
+  RoomSourceType,
   SharedRoomState,
   VoteDirection,
   VotingSummary,
@@ -14,6 +16,14 @@ export type RoomStateAction =
       document: ActiveDocumentMeta | null;
       initialGuestStatus?: ParticipantDocumentStatus;
       initialPage?: number;
+      sourceType?: RoomSourceType;
+      driveFolderId?: string;
+      driveFolderName?: string;
+      playlist?: PlaylistItem[];
+      activeEditionIndex?: number;
+    }
+  | {
+      type: 'CLEAR_PENDING_EDITION_ADVANCE';
     }
   | {
       type: 'SET_PARTICIPANT_STATUS';
@@ -55,6 +65,9 @@ export function createInitialRoomState(params: {
     hostId: params.host.id,
     participants: [{ ...params.host, documentStatus: 'ready' }],
     activeDocument: null,
+    playlist: [],
+    activeEditionIndex: 0,
+    pendingAdvanceEditionIndex: null,
     readingMode: 'page',
     currentPage: 1,
     totalPages: 0,
@@ -78,13 +91,21 @@ function createClearedVotes(
   return nextVotes;
 }
 
+export function hasNextEdition(state: SharedRoomState): boolean {
+  return (
+    state.playlist.length > 1 &&
+    state.activeEditionIndex >= 0 &&
+    state.activeEditionIndex < state.playlist.length - 1
+  );
+}
+
 function canMoveInDirection(
   state: SharedRoomState,
   direction: VoteDirection,
 ): boolean {
   if (state.totalPages <= 0) return false;
   if (direction === 'prev') return state.currentPage > 1;
-  return state.currentPage < state.totalPages;
+  return state.currentPage < state.totalPages || hasNextEdition(state);
 }
 
 function resolveUnanimousTurn(state: SharedRoomState): SharedRoomState {
@@ -104,6 +125,16 @@ function resolveUnanimousTurn(state: SharedRoomState): SharedRoomState {
     );
 
     if (everyoneAgreed) {
+      if (direction === 'next' && state.currentPage >= state.totalPages && hasNextEdition(state)) {
+        return {
+          ...state,
+          votes: createClearedVotes(state.participants),
+          turnEpoch: state.turnEpoch + 1,
+          lastTurnDirection: 'next',
+          pendingAdvanceEditionIndex: state.activeEditionIndex + 1,
+        };
+      }
+
       const nextPage =
         direction === 'next' ? state.currentPage + 1 : state.currentPage - 1;
       return {
@@ -112,6 +143,7 @@ function resolveUnanimousTurn(state: SharedRoomState): SharedRoomState {
         votes: createClearedVotes(state.participants),
         turnEpoch: state.turnEpoch + 1,
         lastTurnDirection: direction,
+        pendingAdvanceEditionIndex: null,
       };
     }
   }
@@ -137,16 +169,71 @@ export function roomStateReducer(
         totalPages > 0
           ? Math.min(Math.max(Math.round(action.initialPage ?? 1), 1), totalPages)
           : 1;
+      const nextPlaylist =
+        action.playlist !== undefined
+          ? action.playlist
+          : action.document
+            ? state.playlist
+            : [];
+      const nextEditionIndex =
+        action.activeEditionIndex !== undefined
+          ? action.activeEditionIndex
+          : action.document
+            ? state.activeEditionIndex
+            : 0;
+      const clampedEditionIndex =
+        nextPlaylist.length > 0
+          ? Math.min(Math.max(Math.round(nextEditionIndex), 0), nextPlaylist.length - 1)
+          : 0;
+      const nextSourceType =
+        action.sourceType !== undefined
+          ? action.sourceType
+          : action.document
+            ? state.sourceType
+            : undefined;
+      const nextFolderId =
+        action.driveFolderId !== undefined
+          ? action.driveFolderId
+          : action.sourceType && action.sourceType !== 'drive-folder'
+            ? undefined
+            : action.document
+              ? state.driveFolderId
+              : undefined;
+      const nextFolderName =
+        action.driveFolderName !== undefined
+          ? action.driveFolderName
+          : action.sourceType && action.sourceType !== 'drive-folder'
+            ? undefined
+            : action.document
+              ? state.driveFolderName
+              : undefined;
+
       return {
         ...state,
         participants: nextParticipants,
         activeDocument: action.document,
+        sourceType: nextSourceType,
+        driveFolderId: nextFolderId,
+        driveFolderName: nextFolderName,
+        playlist: nextPlaylist,
+        activeEditionIndex: clampedEditionIndex,
+        pendingAdvanceEditionIndex: null,
         totalPages,
         currentPage: initialPage,
         readingMode: 'page',
         votes: createClearedVotes(nextParticipants),
         turnEpoch: state.turnEpoch + 1,
         lastTurnDirection: null,
+      };
+    }
+
+    case 'CLEAR_PENDING_EDITION_ADVANCE': {
+      if (!state.pendingAdvanceEditionIndex && state.pendingAdvanceEditionIndex !== 0) {
+        return state;
+      }
+      return {
+        ...state,
+        pendingAdvanceEditionIndex: null,
       };
     }
 
@@ -260,6 +347,7 @@ export function roomStateReducer(
         votes: createClearedVotes(state.participants),
         turnEpoch: changed ? state.turnEpoch + 1 : state.turnEpoch,
         lastTurnDirection: null,
+        pendingAdvanceEditionIndex: null,
       };
     }
 
@@ -348,6 +436,8 @@ export function getVotingSummary(
 
   const localParticipant = state.participants.find((p) => p.id === localPeerId);
   const localEligible = localParticipant?.documentStatus !== 'downloading';
+  const nextEditionAvailable = hasNextEdition(state);
+  const onLastPage = state.totalPages > 0 && state.currentPage >= state.totalPages;
 
   return {
     participantCount: eligible.length,
@@ -360,7 +450,9 @@ export function getVotingSummary(
     canVoteNext:
       localEligible &&
       state.totalPages > 0 &&
-      state.currentPage < state.totalPages,
+      (state.currentPage < state.totalPages || nextEditionAvailable),
+    hasNextEdition: nextEditionAvailable,
+    isNextEditionVote: onLastPage && nextEditionAvailable,
     leadingDirection,
     leadingCount,
   };

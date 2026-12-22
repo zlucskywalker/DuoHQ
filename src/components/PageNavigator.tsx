@@ -168,7 +168,7 @@ export function PageNavigator({
 
         {/* Grade de miniaturas */}
         <section className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
-          {parsedDoc.format === 'cbz' &&
+          {(parsedDoc.format === 'cbz' || parsedDoc.format === 'cbr') &&
             parsedDoc.imageUrls?.map((url, idx) => {
               const pageNumber = idx + 1;
               const isCurrent = pageNumber === currentPage;

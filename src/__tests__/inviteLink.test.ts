@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { buildInviteUrl, parseRoomParamsFromSearch } from '@/utils/inviteLink';
+import {
+  buildInviteUrl,
+  buildProgressUrl,
+  parseRoomParamsFromSearch,
+  parseUrlStateFromSearch,
+} from '@/utils/inviteLink';
 import {
   generateRoomCode,
   isValidRoomCode,
@@ -20,33 +25,91 @@ describe('roomCode and inviteLink', () => {
     );
   });
 
-  it('prefers VITE_PUBLIC_URL and handles trailing slashes cleanly', () => {
-    const url = buildInviteUrl('DUO-4821', {
-      publicUrl: 'https://zlucskywalker.github.io/DuoHQ///',
-      currentOrigin: 'https://localhost',
-      currentPathname: '/',
-    });
-    expect(url).toBe('https://zlucskywalker.github.io/DuoHQ/?sala=DUO-4821');
+  it('prefers VITE_PUBLIC_URL and includes optional Drive folder/file params in invite URLs', () => {
+    const folderId = '1AbCdEfGhIjKlMnOpQrStUvWxYz012345';
+    const fileId = '9ZyXwVuTsRqPoNmLkJiHgFeDcBa98765';
+
+    expect(
+      buildInviteUrl('DUO-4821', {
+        publicUrl: 'https://zlucskywalker.github.io/DuoHQ///',
+        currentOrigin: 'https://localhost',
+        currentPathname: '/',
+      }),
+    ).toBe('https://zlucskywalker.github.io/DuoHQ/?sala=DUO-4821');
+
+    expect(
+      buildInviteUrl('DUO-4821', {
+        publicUrl: 'https://zlucskywalker.github.io/DuoHQ',
+        driveFolderId: folderId,
+        edition: 3,
+        page: 14,
+      }),
+    ).toBe(
+      `https://zlucskywalker.github.io/DuoHQ/?sala=DUO-4821&pasta=${folderId}&edicao=3&pagina=14`,
+    );
+
+    expect(
+      buildInviteUrl('DUO-4821', {
+        publicUrl: 'https://zlucskywalker.github.io/DuoHQ',
+        driveFileId: fileId,
+        page: 7,
+      }),
+    ).toBe(
+      `https://zlucskywalker.github.io/DuoHQ/?sala=DUO-4821&arquivo=${fileId}&pagina=7`,
+    );
   });
 
-  it('falls back to current origin + pathname when publicUrl is empty', () => {
-    const url = buildInviteUrl('DUO-9001', {
-      publicUrl: '',
-      currentOrigin: 'http://localhost:5173',
-      currentPathname: '/index.html',
-    });
-    expect(url).toBe('http://localhost:5173/?sala=DUO-9001');
+  it('builds clean progress URLs without sala= parameter', () => {
+    const folderId = '1AbCdEfGhIjKlMnOpQrStUvWxYz012345';
+    const fileId = '9ZyXwVuTsRqPoNmLkJiHgFeDcBa98765';
+
+    expect(
+      buildProgressUrl(
+        { kind: 'folder', folderId, edition: 3, page: 14 },
+        { publicUrl: 'https://zlucskywalker.github.io/DuoHQ/' },
+      ),
+    ).toBe(
+      `https://zlucskywalker.github.io/DuoHQ/?pasta=${folderId}&edicao=3&pagina=14`,
+    );
+
+    expect(
+      buildProgressUrl(
+        { kind: 'file', fileId, page: 7 },
+        { publicUrl: '', currentOrigin: 'http://localhost:5173', currentPathname: '/index.html' },
+      ),
+    ).toBe(`http://localhost:5173/?arquivo=${fileId}&pagina=7`);
   });
 
-  it('parses ?sala= from query string and rejects short codes', () => {
-    expect(parseRoomParamsFromSearch('?sala=duo-4821')).toEqual({
-      roomCode: 'DUO-4821',
-    });
-    expect(parseRoomParamsFromSearch('?sala=Duo-7742')).toEqual({
-      roomCode: 'DUO-7742',
-    });
-    expect(parseRoomParamsFromSearch('?sala=x')).toEqual({
+  it('parses room, Drive folder/file, edition, and page from query string with safe clamping', () => {
+    const folderId = '1AbCdEfGhIjKlMnOpQrStUvWxYz012345';
+    const fileId = '9ZyXwVuTsRqPoNmLkJiHgFeDcBa98765';
+
+    expect(
+      parseUrlStateFromSearch(`?pasta=${folderId}&edicao=3&pagina=14`),
+    ).toEqual({
       roomCode: null,
+      driveFolderId: folderId,
+      driveFileId: null,
+      edition: 3,
+      page: 14,
+    });
+
+    expect(
+      parseUrlStateFromSearch(`?sala=duo-4821&arquivo=${fileId}&pagina=-5`),
+    ).toEqual({
+      roomCode: 'DUO-4821',
+      driveFolderId: null,
+      driveFileId: fileId,
+      edition: 1,
+      page: 1,
+    });
+
+    expect(parseRoomParamsFromSearch('?sala=x&pasta=curto')).toEqual({
+      roomCode: null,
+      driveFolderId: null,
+      driveFileId: null,
+      edition: 1,
+      page: 1,
     });
   });
 });

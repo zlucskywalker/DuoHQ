@@ -2,8 +2,18 @@ import { detectDocumentFormat, getMimeTypeForFormat } from '@/services/parsers';
 import type { DocumentFormat } from '@/types/room';
 
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3/files';
+export const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
+
 const RAW_ID_REGEX = /^[a-zA-Z0-9_-]{10,128}$/;
-const FILE_PATH_ID_REGEX = /\/file\/d\/([a-zA-Z0-9_-]{10,128})(?:\/|$|\?|#)/;
+const FOLDER_PATH_ID_REGEX =
+  /\/drive\/(?:(?:u\/\d+|mobile)\/)?folders\/([a-zA-Z0-9_-]{10,128})(?:\/|$|\?|#)/i;
+const FILE_PATH_ID_REGEX = /\/file\/d\/([a-zA-Z0-9_-]{10,128})(?:\/|$|\?|#)/i;
+const MAX_FOLDER_PAGES = 20;
+
+export interface ParsedDriveTarget {
+  id: string;
+  hint: 'folder' | 'file' | 'unknown';
+}
 
 export interface DriveFileMetadata {
   id: string;
@@ -12,6 +22,18 @@ export interface DriveFileMetadata {
   size: number;
   format: DocumentFormat;
 }
+
+export type DriveResolvedResource =
+  | {
+      kind: 'folder';
+      folderId: string;
+      folderName: string;
+      files: DriveFileMetadata[];
+    }
+  | {
+      kind: 'file';
+      file: DriveFileMetadata;
+    };
 
 export interface DriveDownloadProgress {
   loadedBytes: number;
@@ -28,28 +50,41 @@ interface DriveApiErrorPayload {
   };
 }
 
+interface DriveRawFileEntry {
+  id?: string;
+  name?: string;
+  mimeType?: string;
+  size?: string | number;
+}
+
 export function getGoogleDriveApiKey(): string {
   return (import.meta.env?.VITE_GOOGLE_DRIVE_API_KEY ?? '').trim();
 }
 
-export function extractDriveFileId(input: string): string | null {
+export function parseDriveTarget(input: string): ParsedDriveTarget | null {
   const trimmed = input.trim();
   if (!trimmed) {
     return null;
   }
 
-  // Match raw Google Drive file ID pasted directly
+  // Raw ID pasted directly (will be detected via API metadata)
   if (RAW_ID_REGEX.test(trimmed)) {
-    return trimmed;
+    return { id: trimmed, hint: 'unknown' };
   }
 
-  // Match /file/d/<ID>/... even if scheme is omitted
-  const pathMatch = trimmed.match(FILE_PATH_ID_REGEX);
-  if (pathMatch?.[1]) {
-    return pathMatch[1];
+  // Folder path URL (even without scheme)
+  const folderPathMatch = trimmed.match(FOLDER_PATH_ID_REGEX);
+  if (folderPathMatch?.[1]) {
+    return { id: folderPathMatch[1], hint: 'folder' };
   }
 
-  // Match query-param URLs like open?id=<ID>, uc?id=<ID>, download?id=<ID>
+  // File path URL (even without scheme)
+  const filePathMatch = trimmed.match(FILE_PATH_ID_REGEX);
+  if (filePathMatch?.[1]) {
+    return { id: filePathMatch[1], hint: 'file' };
+  }
+
+  // Query-param URLs (folderview?id=, open?id=, uc?id=, download?id=)
   try {
     const urlCandidate = /^https?:\/\//i.test(trimmed)
       ? trimmed
@@ -63,13 +98,26 @@ export function extractDriveFileId(input: string): string | null {
       hostname === 'drive.usercontent.google.com' ||
       hostname === 'docs.google.com'
     ) {
+      const nestedFolder = parsed.pathname.match(FOLDER_PATH_ID_REGEX);
+      if (nestedFolder?.[1]) {
+        return { id: nestedFolder[1], hint: 'folder' };
+      }
+
+      const nestedFile = parsed.pathname.match(FILE_PATH_ID_REGEX);
+      if (nestedFile?.[1]) {
+        return { id: nestedFile[1], hint: 'file' };
+      }
+
       const idFromQuery = parsed.searchParams.get('id')?.trim();
       if (idFromQuery && RAW_ID_REGEX.test(idFromQuery)) {
-        return idFromQuery;
-      }
-      const nestedMatch = parsed.pathname.match(FILE_PATH_ID_REGEX);
-      if (nestedMatch?.[1]) {
-        return nestedMatch[1];
+        const lowerPath = parsed.pathname.toLowerCase();
+        if (lowerPath.includes('folderview')) {
+          return { id: idFromQuery, hint: 'folder' };
+        }
+        if (lowerPath.includes('/uc') || lowerPath.includes('/download')) {
+          return { id: idFromQuery, hint: 'file' };
+        }
+        return { id: idFromQuery, hint: 'unknown' };
       }
     }
   } catch {
@@ -79,9 +127,14 @@ export function extractDriveFileId(input: string): string | null {
   return null;
 }
 
+export function extractDriveFileId(input: string): string | null {
+  return parseDriveTarget(input)?.id ?? null;
+}
+
 async function parseDriveErrorMessage(
   response: Response,
   fallbackAction: string,
+  resourceKind: 'arquivo' | 'pasta' = 'arquivo',
 ): Promise<string> {
   let payload: DriveApiErrorPayload | null = null;
   try {
@@ -112,10 +165,98 @@ async function parseDriveErrorMessage(
   }
 
   if (response.status === 403 || response.status === 404) {
-    return `Não foi possível acessar o arquivo no Google Drive (erro ${response.status}). Confira se o arquivo está compartilhado como "Qualquer pessoa com o link" (Leitor).`;
+    const label = resourceKind === 'pasta' ? 'a pasta' : 'o arquivo';
+    const subject = resourceKind === 'pasta' ? 'a pasta está compartilhada' : 'o arquivo está compartilhado';
+    return `Não foi possível acessar ${label} no Google Drive (erro ${response.status}). Confira se ${subject} como "Qualquer pessoa com o link" (Leitor).`;
   }
 
   return `Falha ao ${fallbackAction} no Google Drive (HTTP ${response.status}).`;
+}
+
+function assertApiKey(apiKey: string): string {
+  const trimmedKey = apiKey.trim();
+  if (!trimmedKey) {
+    throw new Error(
+      'A variável VITE_GOOGLE_DRIVE_API_KEY não está configurada neste ambiente.',
+    );
+  }
+  return trimmedKey;
+}
+
+function toDriveFileMetadata(
+  raw: DriveRawFileEntry,
+  fallbackId: string,
+): DriveFileMetadata | null {
+  const name = raw.name?.trim() || fallbackId;
+  const rawMime = raw.mimeType?.trim() || '';
+  if (rawMime === DRIVE_FOLDER_MIME) return null;
+  const detected = detectDocumentFormat(name, rawMime);
+  if (!detected) return null;
+  return {
+    id: raw.id || fallbackId,
+    name,
+    mimeType: rawMime || getMimeTypeForFormat(detected),
+    size: Number(raw.size) || 0,
+    format: detected,
+  };
+}
+
+export async function listDriveFolderFiles(
+  folderId: string,
+  apiKey: string,
+  signal?: AbortSignal,
+): Promise<DriveFileMetadata[]> {
+  const trimmedKey = assertApiKey(apiKey);
+  const collected: DriveFileMetadata[] = [];
+  let pageToken: string | undefined;
+
+  for (let pageIndex = 0; pageIndex < MAX_FOLDER_PAGES; pageIndex++) {
+    const query = `'${folderId}' in parents and trashed=false`;
+    let url =
+      `${DRIVE_API_BASE}?q=${encodeURIComponent(query)}` +
+      `&fields=nextPageToken,files(id,name,mimeType,size)` +
+      `&pageSize=1000&key=${encodeURIComponent(trimmedKey)}`;
+    if (pageToken) {
+      url += `&pageToken=${encodeURIComponent(pageToken)}`;
+    }
+
+    const response = await fetch(url, { method: 'GET', signal });
+    if (!response.ok) {
+      throw new Error(
+        await parseDriveErrorMessage(response, 'listar arquivos da pasta', 'pasta'),
+      );
+    }
+
+    const data = (await response.json()) as {
+      nextPageToken?: string;
+      files?: DriveRawFileEntry[];
+    };
+
+    if (Array.isArray(data.files)) {
+      for (const raw of data.files) {
+        if (!raw.id) continue;
+        const parsed = toDriveFileMetadata(raw, raw.id);
+        if (parsed) {
+          collected.push(parsed);
+        }
+      }
+    }
+
+    if (!data.nextPageToken) break;
+    pageToken = data.nextPageToken;
+  }
+
+  collected.sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }),
+  );
+
+  if (collected.length === 0) {
+    throw new Error(
+      'Nenhum arquivo suportado (.pdf, .cbz, .cbr ou .epub) foi encontrado nesta pasta. Se as edições estiverem dentro de subpastas, cole o link direto da pasta onde estão os arquivos.',
+    );
+  }
+
+  return collected;
 }
 
 export async function fetchDriveFileMetadata(
@@ -123,34 +264,25 @@ export async function fetchDriveFileMetadata(
   apiKey: string,
   signal?: AbortSignal,
 ): Promise<DriveFileMetadata> {
-  const trimmedKey = apiKey.trim();
-  if (!trimmedKey) {
-    throw new Error(
-      'A variável VITE_GOOGLE_DRIVE_API_KEY não está configurada neste ambiente.',
-    );
-  }
+  const trimmedKey = assertApiKey(apiKey);
 
   const url = `${DRIVE_API_BASE}/${encodeURIComponent(fileId)}?fields=id,name,mimeType,size&key=${encodeURIComponent(trimmedKey)}`;
   const response = await fetch(url, { method: 'GET', signal });
 
   if (!response.ok) {
-    throw new Error(await parseDriveErrorMessage(response, 'buscar metadados'));
+    throw new Error(
+      await parseDriveErrorMessage(response, 'buscar metadados', 'arquivo'),
+    );
   }
 
-  const data = (await response.json()) as {
-    id?: string;
-    name?: string;
-    mimeType?: string;
-    size?: string | number;
-  };
-
+  const data = (await response.json()) as DriveRawFileEntry;
   const name = data.name?.trim() || `${fileId}`;
   const rawMime = data.mimeType?.trim() || '';
   const detected = detectDocumentFormat(name, rawMime);
 
   if (!detected) {
     throw new Error(
-      `Formato não suportado (${name}${rawMime ? ` • ${rawMime}` : ''}). Escolha um arquivo .pdf, .cbz ou .epub no Google Drive.`,
+      `Formato não suportado (${name}${rawMime ? ` • ${rawMime}` : ''}). Escolha um arquivo .pdf, .cbz, .cbr ou .epub no Google Drive.`,
     );
   }
 
@@ -163,6 +295,66 @@ export async function fetchDriveFileMetadata(
   };
 }
 
+export async function resolveDriveResource(
+  inputOrId: string,
+  apiKey: string,
+  signal?: AbortSignal,
+): Promise<DriveResolvedResource> {
+  const trimmedKey = assertApiKey(apiKey);
+  const target = parseDriveTarget(inputOrId);
+  if (!target) {
+    throw new Error(
+      'Link ou ID do Google Drive inválido. Cole o link de um arquivo ou pasta compartilhada.',
+    );
+  }
+
+  const url = `${DRIVE_API_BASE}/${encodeURIComponent(target.id)}?fields=id,name,mimeType,size&key=${encodeURIComponent(trimmedKey)}`;
+  const response = await fetch(url, { method: 'GET', signal });
+
+  if (!response.ok) {
+    throw new Error(
+      await parseDriveErrorMessage(
+        response,
+        'acessar o item',
+        target.hint === 'folder' ? 'pasta' : 'arquivo',
+      ),
+    );
+  }
+
+  const data = (await response.json()) as DriveRawFileEntry;
+  const resolvedId = data.id || target.id;
+  const rawMime = data.mimeType?.trim() || '';
+
+  if (rawMime === DRIVE_FOLDER_MIME) {
+    const files = await listDriveFolderFiles(resolvedId, trimmedKey, signal);
+    return {
+      kind: 'folder',
+      folderId: resolvedId,
+      folderName: data.name?.trim() || 'Pasta do Drive',
+      files,
+    };
+  }
+
+  const name = data.name?.trim() || resolvedId;
+  const detected = detectDocumentFormat(name, rawMime);
+  if (!detected) {
+    throw new Error(
+      `Formato não suportado (${name}${rawMime ? ` • ${rawMime}` : ''}). Escolha um arquivo .pdf, .cbz, .cbr ou .epub no Google Drive.`,
+    );
+  }
+
+  return {
+    kind: 'file',
+    file: {
+      id: resolvedId,
+      name,
+      mimeType: rawMime || getMimeTypeForFormat(detected),
+      size: Number(data.size) || 0,
+      format: detected,
+    },
+  };
+}
+
 export async function downloadDriveFile(
   fileId: string,
   apiKey: string,
@@ -170,18 +362,15 @@ export async function downloadDriveFile(
   onProgress?: (progress: DriveDownloadProgress) => void,
   signal?: AbortSignal,
 ): Promise<ArrayBuffer> {
-  const trimmedKey = apiKey.trim();
-  if (!trimmedKey) {
-    throw new Error(
-      'A variável VITE_GOOGLE_DRIVE_API_KEY não está configurada neste ambiente.',
-    );
-  }
+  const trimmedKey = assertApiKey(apiKey);
 
   const url = `${DRIVE_API_BASE}/${encodeURIComponent(fileId)}?alt=media&key=${encodeURIComponent(trimmedKey)}`;
   const response = await fetch(url, { method: 'GET', signal });
 
   if (!response.ok) {
-    throw new Error(await parseDriveErrorMessage(response, 'baixar o arquivo'));
+    throw new Error(
+      await parseDriveErrorMessage(response, 'baixar o arquivo', 'arquivo'),
+    );
   }
 
   const contentLength = Number(response.headers.get('content-length') || 0);

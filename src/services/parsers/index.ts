@@ -1,4 +1,5 @@
 import type { DocumentFormat } from '@/types/room';
+import { parseCbrBuffer } from './cbrParser';
 import { parseCbzBuffer } from './cbzParser';
 import { parseEpubBuffer } from './epubParser';
 import { parsePdfBuffer } from './pdfParser';
@@ -6,6 +7,7 @@ import type { ParsedDocument } from './types';
 
 export type { EpubChapter, EpubDocumentHandle, ParsedDocument } from './types';
 export { isSupportedCbzImage, sortCbzEntryNames } from './cbzParser';
+export { parseCbrBuffer } from './cbrParser';
 
 export function detectDocumentFormat(
   fileName: string,
@@ -14,22 +16,29 @@ export function detectDocumentFormat(
   const lowerName = fileName.trim().toLowerCase();
   const lowerMime = (mimeType ?? '').trim().toLowerCase();
 
-  if (lowerName.endsWith('.pdf') || lowerMime === 'application/pdf') {
-    return 'pdf';
-  }
+  // Prioriza extensão para aceitar arquivos mesmo quando mimeType vier como application/octet-stream
+  if (lowerName.endsWith('.pdf')) return 'pdf';
+  if (lowerName.endsWith('.cbz')) return 'cbz';
+  if (lowerName.endsWith('.cbr')) return 'cbr';
+  if (lowerName.endsWith('.epub')) return 'epub';
+
+  if (lowerMime === 'application/pdf') return 'pdf';
   if (
-    lowerName.endsWith('.cbz') ||
     lowerMime === 'application/vnd.comicbook+zip' ||
     lowerMime === 'application/x-cbz'
   ) {
     return 'cbz';
   }
   if (
-    lowerName.endsWith('.epub') ||
-    lowerMime === 'application/epub+zip'
+    lowerMime === 'application/vnd.comicbook-rar' ||
+    lowerMime === 'application/x-cbr' ||
+    lowerMime === 'application/x-rar-compressed' ||
+    lowerMime === 'application/vnd.rar'
   ) {
-    return 'epub';
+    return 'cbr';
   }
+  if (lowerMime === 'application/epub+zip') return 'epub';
+
   return null;
 }
 
@@ -39,6 +48,8 @@ export function getMimeTypeForFormat(format: DocumentFormat): string {
       return 'application/pdf';
     case 'cbz':
       return 'application/vnd.comicbook+zip';
+    case 'cbr':
+      return 'application/vnd.comicbook-rar';
     case 'epub':
       return 'application/epub+zip';
   }
@@ -57,7 +68,7 @@ export async function parseDocumentBuffer(
 
   if (!format) {
     throw new Error(
-      'Formato não suportado. Escolha um arquivo .pdf, .cbz ou .epub.',
+      'Formato não suportado. Escolha um arquivo .pdf, .cbz, .cbr ou .epub.',
     );
   }
 
@@ -68,6 +79,9 @@ export async function parseDocumentBuffer(
   }
   if (format === 'cbz') {
     return parseCbzBuffer(buffer, { id: meta.id, name: meta.name, sizeBytes });
+  }
+  if (format === 'cbr') {
+    return parseCbrBuffer(buffer, { id: meta.id, name: meta.name, sizeBytes });
   }
   return parseEpubBuffer(buffer, { id: meta.id, name: meta.name, sizeBytes });
 }

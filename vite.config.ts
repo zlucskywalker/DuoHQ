@@ -15,7 +15,7 @@ export default defineConfig({
       includeManifestIcons: false,
       workbox: {
         maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-        globPatterns: ['**/*.{js,mjs,css,ico,png,svg,woff2}'],
+        globPatterns: ['**/*.{js,mjs,css,ico,png,svg,woff2,wasm}'],
         navigateFallback: null,
         cleanupOutdatedCaches: true,
         clientsClaim: true,

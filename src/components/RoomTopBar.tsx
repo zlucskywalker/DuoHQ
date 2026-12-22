@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import {
   ArrowLeft,
+  Bookmark,
   Check,
   Copy,
   FileUp,
   Grid2x2,
+  ListOrdered,
   Lock,
   MessageSquare,
   Minus,
@@ -28,14 +30,20 @@ interface RoomTopBarProps {
   readingMode: ReadingMode;
   hasDocument: boolean;
   documentName?: string;
+  playlistLength: number;
+  activeEditionIndex: number;
+  isEditionsOpen: boolean;
+  canCopyProgressLink: boolean;
   wakeLockActive: boolean;
   zoomScale: number;
   isChatOpen: boolean;
   unreadChatCount: number;
   onLeave: () => void;
   onCopyInvite: () => Promise<boolean>;
+  onCopyProgressLink: () => void;
   onModeChange: (mode: ReadingMode) => void;
   onOpenDocumentPicker: () => void;
+  onToggleEditions: () => void;
   onToggleChat: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
@@ -67,14 +75,20 @@ export function RoomTopBar({
   readingMode,
   hasDocument,
   documentName,
+  playlistLength,
+  activeEditionIndex,
+  isEditionsOpen,
+  canCopyProgressLink,
   wakeLockActive,
   zoomScale,
   isChatOpen,
   unreadChatCount,
   onLeave,
   onCopyInvite,
+  onCopyProgressLink,
   onModeChange,
   onOpenDocumentPicker,
+  onToggleEditions,
   onToggleChat,
   onZoomIn,
   onZoomOut,
@@ -99,9 +113,9 @@ export function RoomTopBar({
           : 'opacity-0 -translate-y-full pointer-events-none'
       }`}
     >
-      <div className="backdrop-blur-md bg-[#0f1115]/88 border-b border-white/[0.08] px-3 sm:px-4 h-14 flex items-center justify-between gap-2 safe-x">
-        {/* Esquerda: Voltar + Código + Copiar Convite */}
-        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+      <div className="backdrop-blur-md bg-[#0f1115]/88 border-b border-white/[0.08] px-2.5 sm:px-4 h-14 flex items-center justify-between gap-1.5 sm:gap-2 safe-x">
+        {/* Esquerda: Voltar + Convidar + Edições */}
+        <div className="flex items-center gap-1 sm:gap-2 min-w-0">
           <button
             id="leave-room-btn"
             type="button"
@@ -116,10 +130,11 @@ export function RoomTopBar({
             id="copy-invite-topbar-btn"
             type="button"
             onClick={() => void handleCopyClick()}
-            title="Copiar link de convite"
-            className="h-9 px-2.5 sm:px-3 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] text-xs font-mono text-[#e8eaef] flex items-center gap-2 transition-colors cursor-pointer shrink-0"
+            title="Convidar para sala"
+            aria-label="Convidar para sala"
+            className="h-9 px-2 sm:px-3 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] text-xs font-mono text-[#e8eaef] flex items-center gap-1.5 sm:gap-2 transition-colors cursor-pointer shrink-0"
           >
-            <span className="truncate max-w-[116px] sm:max-w-none">{roomCode}</span>
+            <span className="hidden sm:inline truncate max-w-[116px]">{roomCode}</span>
             {copied ? (
               <Check className="h-3.5 w-3.5 text-[#4ade80] shrink-0" />
             ) : (
@@ -127,10 +142,30 @@ export function RoomTopBar({
             )}
           </button>
 
-          {documentName && (
-            <span className="hidden xl:inline-block text-xs text-[#8f96a6] truncate max-w-[180px] pl-1">
-              {documentName}
-            </span>
+          {playlistLength > 0 && (
+            <button
+              id="toggle-editions-btn"
+              type="button"
+              onClick={onToggleEditions}
+              title={documentName ? `Edições • ${documentName}` : 'Edições da sala'}
+              aria-label="Abrir lista de edições"
+              className={`h-9 px-2 sm:px-2.5 rounded-lg text-xs flex items-center gap-1.5 transition-colors cursor-pointer min-w-0 ${
+                isEditionsOpen
+                  ? 'bg-[#e2a856]/20 text-[#e2a856]'
+                  : 'bg-white/[0.05] hover:bg-white/[0.1] text-[#e8eaef]'
+              }`}
+            >
+              <ListOrdered className="h-3.5 w-3.5 text-[#e2a856] shrink-0" />
+              <span className="font-mono whitespace-nowrap shrink-0">
+                <span className="hidden sm:inline">Ed. </span>
+                {activeEditionIndex + 1}/{playlistLength}
+              </span>
+              {documentName && (
+                <span className="hidden xl:inline-block text-[#a0a7b5] truncate max-w-[150px]">
+                  • {documentName}
+                </span>
+              )}
+            </button>
           )}
         </div>
 
@@ -145,7 +180,7 @@ export function RoomTopBar({
               id="mode-page-btn"
               type="button"
               onClick={() => onModeChange('page')}
-              className={`h-8 px-2.5 sm:px-3 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+              className={`h-8 px-2 sm:px-3 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
                 readingMode === 'page'
                   ? 'bg-[#e2a856] text-[#0f1115]'
                   : 'text-[#a0a7b5] hover:text-[#f4f5f8]'
@@ -158,7 +193,7 @@ export function RoomTopBar({
               id="mode-scroll-btn"
               type="button"
               onClick={() => onModeChange('scroll')}
-              className={`h-8 px-2.5 sm:px-3 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+              className={`h-8 px-2 sm:px-3 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
                 readingMode === 'scroll'
                   ? 'bg-[#e2a856] text-[#0f1115]'
                   : 'text-[#a0a7b5] hover:text-[#f4f5f8]'
@@ -170,13 +205,13 @@ export function RoomTopBar({
           </div>
         )}
 
-        {/* Direita: Zoom local (+/-), Arquivo/Drive (Host), Chat, Participantes */}
-        <div className="flex items-center gap-1.5 shrink-0 relative">
+        {/* Direita: Zoom (lg+), Onde paramos (sm+), Arquivo (Host), Chat, Participantes */}
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 relative">
           {hasDocument && readingMode === 'page' && (
             <div
               role="group"
               aria-label="Zoom local"
-              className="hidden md:flex items-center bg-[#161920] rounded-lg p-0.5 border border-white/[0.07] shrink-0"
+              className="hidden lg:flex items-center bg-[#161920] rounded-lg p-0.5 border border-white/[0.07] shrink-0"
             >
               <button
                 id="zoom-out-btn"
@@ -213,13 +248,27 @@ export function RoomTopBar({
             </div>
           )}
 
+          {canCopyProgressLink && (
+            <button
+              id="copy-progress-link-btn"
+              type="button"
+              onClick={onCopyProgressLink}
+              title="Copiar link de onde paramos"
+              aria-label="Copiar link de onde paramos"
+              className="hidden sm:flex h-9 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-xs font-medium text-[#e8eaef] items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Bookmark className="h-3.5 w-3.5 text-[#e2a856]" />
+              <span className="hidden xl:inline">Onde paramos</span>
+            </button>
+          )}
+
           {role === 'host' && (
             <button
               id="open-file-topbar-btn"
               type="button"
               onClick={onOpenDocumentPicker}
-              title="Abrir arquivo local ou link do Google Drive"
-              className="h-9 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-xs font-medium text-[#e8eaef] flex items-center gap-1.5 transition-colors cursor-pointer"
+              title="Abrir arquivo(s), pasta ou link do Google Drive"
+              className="h-9 px-2 sm:px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-xs font-medium text-[#e8eaef] flex items-center gap-1.5 transition-colors cursor-pointer"
             >
               <FileUp className="h-4 w-4 text-[#e2a856]" />
               <span className="hidden md:inline">Arquivo</span>
@@ -232,7 +281,7 @@ export function RoomTopBar({
             onClick={onToggleChat}
             title="Chat da sala"
             aria-label="Abrir chat da sala"
-            className={`relative h-9 px-2.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+            className={`relative h-9 px-2 sm:px-2.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
               isChatOpen
                 ? 'bg-[#e2a856]/20 text-[#e2a856]'
                 : 'bg-white/[0.05] hover:bg-white/[0.1] text-[#e8eaef]'
@@ -255,7 +304,7 @@ export function RoomTopBar({
             type="button"
             onClick={() => setShowPeers((prev) => !prev)}
             title={`Status: ${STATUS_LABEL[connectionStatus]}`}
-            className="h-9 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-xs text-[#e8eaef] flex items-center gap-2 transition-colors cursor-pointer"
+            className="h-9 px-2 sm:px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-xs text-[#e8eaef] flex items-center gap-1.5 sm:gap-2 transition-colors cursor-pointer"
           >
             <span className={`h-2 w-2 rounded-full ${STATUS_DOT[connectionStatus]}`} />
             <Users className="h-3.5 w-3.5 text-[#a0a7b5]" />

@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import {
+  AlertCircle,
   ArrowRight,
+  Bookmark,
   BookOpen,
   Check,
   Copy,
@@ -11,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { buildInviteUrl } from '@/utils/inviteLink';
+import type { DriveBookmarkTarget } from '@/utils/inviteLink';
 import type { SavedHostedRoom } from '@/utils/hostedRooms';
 import { isValidRoomCode, normalizeRoomCode } from '@/utils/roomCode';
 
@@ -18,17 +21,26 @@ interface HomeScreenProps {
   nickname: string;
   onNicknameChange: (value: string) => void;
   initialRoomCode: string | null;
+  savedUrlBookmark: DriveBookmarkTarget | null;
+  isGoogleDriveConfigured: boolean;
   errorMessage: string | null;
   savedHostedRooms: SavedHostedRoom[];
   onCreateRoom: () => void;
+  onResumeFromUrl: (target: DriveBookmarkTarget) => void;
   onReopenHostRoom: (code: string) => void;
   onJoinRoom: (code: string) => void;
   onForgetHostedRoom: (code: string) => void;
   onDismissInvite?: () => void;
+  onDismissUrlBookmark?: () => void;
 }
 
-async function copyInvite(roomCode: string): Promise<boolean> {
-  const url = buildInviteUrl(roomCode);
+async function copyInvite(room: SavedHostedRoom): Promise<boolean> {
+  const url = buildInviteUrl(room.roomCode, {
+    driveFolderId: room.driveFolderId,
+    driveFileId: !room.driveFolderId ? room.driveDocument?.fileId : null,
+    edition: (room.activeEditionIndex ?? 0) + 1,
+    page: room.lastPage,
+  });
   try {
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
       await navigator.clipboard.writeText(url);
@@ -57,13 +69,17 @@ export function HomeScreen({
   nickname,
   onNicknameChange,
   initialRoomCode,
+  savedUrlBookmark,
+  isGoogleDriveConfigured,
   errorMessage,
   savedHostedRooms,
   onCreateRoom,
+  onResumeFromUrl,
   onReopenHostRoom,
   onJoinRoom,
   onForgetHostedRoom,
   onDismissInvite,
+  onDismissUrlBookmark,
 }: HomeScreenProps) {
   const [roomCodeInput, setRoomCodeInput] = useState(initialRoomCode ?? '');
   const [copiedSavedCode, setCopiedSavedCode] = useState<string | null>(null);
@@ -90,12 +106,18 @@ export function HomeScreen({
     onReopenHostRoom(initialRoomCode);
   };
 
-  const handleCopySavedLink = async (code: string) => {
-    const ok = await copyInvite(code);
+  const handleResumeBookmarkSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!savedUrlBookmark || !isGoogleDriveConfigured) return;
+    onResumeFromUrl(savedUrlBookmark);
+  };
+
+  const handleCopySavedLink = async (room: SavedHostedRoom) => {
+    const ok = await copyInvite(room);
     if (ok) {
-      setCopiedSavedCode(code);
+      setCopiedSavedCode(room.roomCode);
       window.setTimeout(() => {
-        setCopiedSavedCode((prev) => (prev === code ? null : prev));
+        setCopiedSavedCode((prev) => (prev === room.roomCode ? null : prev));
       }, 1800);
     }
   };
@@ -134,10 +156,17 @@ export function HomeScreen({
                 <p className="font-mono text-2xl sm:text-3xl font-semibold tracking-wider text-[#f4f5f8]">
                   {savedRoom.roomCode}
                 </p>
-                {savedRoom.driveDocument && (
+                {savedRoom.driveFolderId ? (
                   <p className="text-xs text-[#8f96a6] truncate px-2">
-                    {savedRoom.driveDocument.fileName} • Pág. {savedRoom.lastPage}
+                    {savedRoom.driveFolderName || 'Pasta do Drive'} • Ed.{' '}
+                    {(savedRoom.activeEditionIndex ?? 0) + 1} • Pág. {savedRoom.lastPage}
                   </p>
+                ) : (
+                  savedRoom.driveDocument && (
+                    <p className="text-xs text-[#8f96a6] truncate px-2">
+                      {savedRoom.driveDocument.fileName} • Pág. {savedRoom.lastPage}
+                    </p>
+                  )
                 )}
               </div>
 
@@ -266,6 +295,112 @@ export function HomeScreen({
     );
   }
 
+  // Tela dedicada para links salvos (?pasta=...&edicao=...&pagina=... ou ?arquivo=...&pagina=...) sem ?sala=
+  if (savedUrlBookmark) {
+    return (
+      <div className="min-h-dvh w-full bg-[#0f1115] reader-paper-grain text-[#e8eaef] flex flex-col safe-top safe-bottom safe-x">
+        <header className="w-full max-w-4xl mx-auto px-6 pt-8 pb-4 flex items-center justify-center">
+          <div className="flex items-center gap-3">
+            <div className="h-9 w-9 rounded-lg bg-[#161920] border border-white/[0.08] flex items-center justify-center text-[#e2a856]">
+              <BookOpen className="h-4.5 w-4.5" strokeWidth={1.8} />
+            </div>
+            <span
+              className="text-lg font-medium tracking-[-0.015em] text-[#f4f5f8]"
+              style={{ fontFamily: 'var(--font-display)' }}
+            >
+              DuoHQ
+            </span>
+          </div>
+        </header>
+
+        <main className="flex-1 w-full max-w-md mx-auto px-6 py-8 flex flex-col justify-center">
+          <form
+            id="url-bookmark-card"
+            onSubmit={handleResumeBookmarkSubmit}
+            className="bg-[#161920] border border-[#e2a856]/30 rounded-2xl p-6 sm:p-7 shadow-[0_24px_60px_-24px_rgba(0,0,0,0.75)] space-y-6"
+          >
+            <div className="text-center space-y-2">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#e2a856]/12 text-[#e2a856] font-mono text-[10px] uppercase tracking-[0.16em]">
+                <Bookmark className="h-3 w-3" />
+                {savedUrlBookmark.kind === 'folder'
+                  ? 'Pasta do Google Drive'
+                  : 'Arquivo do Google Drive'}
+              </div>
+              <h1
+                className="text-2xl font-medium text-[#f4f5f8]"
+                style={{ fontFamily: 'var(--font-display)' }}
+              >
+                Leitura pronta para continuar
+              </h1>
+              <p className="text-sm text-[#c7cdd9]">
+                {savedUrlBookmark.kind === 'folder'
+                  ? `Retomar na Edição ${savedUrlBookmark.edition} • Página ${savedUrlBookmark.page}`
+                  : `Retomar na Página ${savedUrlBookmark.page}`}
+              </p>
+            </div>
+
+            {!isGoogleDriveConfigured && (
+              <div className="flex items-start gap-2.5 text-xs text-[#f3c677] bg-[#e2a856]/10 border border-[#e2a856]/20 rounded-xl px-3.5 py-3 leading-relaxed">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-[#e2a856]" />
+                <span>
+                  A chave <code className="font-mono text-[11px]">VITE_GOOGLE_DRIVE_API_KEY</code> não está configurada neste ambiente para carregar links do Google Drive.
+                </span>
+              </div>
+            )}
+
+            {errorMessage && (
+              <div className="text-xs text-[#fca5a5] bg-[#ef4444]/10 rounded-lg px-3.5 py-2.5 leading-relaxed">
+                {errorMessage}
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <label
+                htmlFor="nickname-input"
+                className="block text-xs font-medium tracking-wide text-[#a0a7b5]"
+              >
+                Seu apelido
+              </label>
+              <input
+                id="nickname-input"
+                type="text"
+                maxLength={24}
+                value={nickname}
+                onChange={(e) => onNicknameChange(e.target.value)}
+                placeholder="Ex: Ana, Lucas, Mara..."
+                autoComplete="nickname"
+                className="w-full h-12 px-4 rounded-xl bg-[#0f1115] border border-white/[0.12] text-sm sm:text-base text-[#f4f5f8] placeholder:text-[#5c6373] focus:outline-none focus:border-[#e2a856]/70 focus:ring-2 focus:ring-[#e2a856]/15 transition-all"
+              />
+            </div>
+
+            <button
+              id="resume-url-progress-btn"
+              type="submit"
+              disabled={!isGoogleDriveConfigured}
+              className="w-full h-12 rounded-xl bg-[#e2a856] hover:bg-[#eab66b] active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed text-[#0f1115] font-semibold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-[0_8px_24px_-8px_rgba(226,168,86,0.45)]"
+            >
+              Criar sala e continuar daqui
+              <ArrowRight className="h-4.5 w-4.5" strokeWidth={2.2} />
+            </button>
+
+            {onDismissUrlBookmark && (
+              <div className="text-center pt-1">
+                <button
+                  id="dismiss-bookmark-btn"
+                  type="button"
+                  onClick={onDismissUrlBookmark}
+                  className="text-xs text-[#8f96a6] hover:text-[#e8eaef] transition-colors cursor-pointer"
+                >
+                  Voltar para a tela inicial
+                </button>
+              </div>
+            )}
+          </form>
+        </main>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-dvh w-full bg-[#0f1115] reader-paper-grain text-[#e8eaef] flex flex-col safe-top safe-bottom safe-x">
       <header className="w-full max-w-4xl mx-auto px-6 pt-8 pb-4 flex items-center justify-between">
@@ -297,9 +432,9 @@ export function HomeScreen({
                 Sala de Leitura
               </h1>
               <p className="text-base sm:text-[17px] leading-relaxed text-[#a0a7b5] max-w-md">
-                Leia HQs e livros em PDF, CBZ ou EPUB ao lado de amigos em tempo
-                real. A página só vira quando todos concordam — sem servidor,
-                direto entre dispositivos.
+                Leia HQs e livros em PDF, CBZ, CBR ou EPUB ao lado de amigos em
+                tempo real. A página só vira quando todos concordam — sem
+                servidor, direto entre dispositivos.
               </p>
             </div>
 
@@ -332,11 +467,11 @@ export function HomeScreen({
                 <ShieldCheck className="h-4.5 w-4.5 text-[#e2a856] shrink-0 mt-0.5" strokeWidth={1.75} />
                 <div>
                   <h2 className="text-sm font-medium text-[#e8eaef]">
-                    Envio direto e Google Drive
+                    Pastas do Drive e playlists locais
                   </h2>
                   <p className="text-xs leading-relaxed text-[#8f96a6]">
-                    Envie o arquivo direto via WebRTC ou compartilhe um link
-                    público do Drive para download paralelo.
+                    Compartilhe uma pasta inteira do Google Drive ou selecione
+                    várias edições locais enviadas uma por vez via P2P.
                   </p>
                 </div>
               </div>
@@ -365,10 +500,19 @@ export function HomeScreen({
                       <p className="font-mono text-base font-semibold tracking-wider text-[#f4f5f8]">
                         {latestSaved.roomCode}
                       </p>
-                      {latestSaved.driveDocument && (
+                      {latestSaved.driveFolderId ? (
                         <p className="text-[11px] text-[#8f96a6] truncate">
-                          {latestSaved.driveDocument.fileName} • Pág. {latestSaved.lastPage}
+                          {latestSaved.driveFolderName || 'Pasta do Drive'} • Ed.{' '}
+                          {(latestSaved.activeEditionIndex ?? 0) + 1} • Pág.{' '}
+                          {latestSaved.lastPage}
                         </p>
+                      ) : (
+                        latestSaved.driveDocument && (
+                          <p className="text-[11px] text-[#8f96a6] truncate">
+                            {latestSaved.driveDocument.fileName} • Pág.{' '}
+                            {latestSaved.lastPage}
+                          </p>
+                        )
                       )}
                     </div>
                     <button
@@ -394,8 +538,8 @@ export function HomeScreen({
                     <button
                       type="button"
                       aria-label="Copiar link da sala salva"
-                      title="Copiar link de convite"
-                      onClick={() => void handleCopySavedLink(latestSaved.roomCode)}
+                      title="Convidar para sala"
+                      onClick={() => void handleCopySavedLink(latestSaved)}
                       className="h-9 w-9 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[#c7cdd9] flex items-center justify-center transition-colors cursor-pointer shrink-0"
                     >
                       {copiedSavedCode === latestSaved.roomCode ? (
@@ -480,7 +624,7 @@ export function HomeScreen({
       </main>
 
       <footer className="w-full max-w-4xl mx-auto px-6 pb-6 pt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6d7485]">
-        <span>Suporte a PDF, CBZ e EPUB • PWA & Android</span>
+        <span>Suporte a PDF, CBZ, CBR e EPUB • PWA & Android</span>
         <span>Atalhos no desktop: ← → votar • Esc cancelar voto • Roda / + − zoom</span>
       </footer>
     </div>

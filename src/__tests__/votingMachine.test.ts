@@ -346,4 +346,54 @@ describe('votingMachine', () => {
     });
     expect(state.currentPage).toBe(1);
   });
+
+  it('requests next edition on unanimous next vote at last page when playlist has more editions', () => {
+    let state = createInitialRoomState({ roomCode: 'DUO-3333', host: HOST });
+    state = roomStateReducer(state, {
+      type: 'SET_DOCUMENT',
+      document: DOC,
+      sourceType: 'local-playlist',
+      playlist: [{ name: 'Ed 1.pdf' }, { name: 'Ed 2.pdf' }],
+      activeEditionIndex: 0,
+      initialPage: 5,
+    });
+    state = roomStateReducer(state, { type: 'ADD_PARTICIPANT', participant: GUEST });
+
+    let summary = getVotingSummary(state, HOST.id);
+    expect(summary.hasNextEdition).toBe(true);
+    expect(summary.isNextEditionVote).toBe(true);
+    expect(summary.canVoteNext).toBe(true);
+
+    // 1/2 vote holds on page 5
+    state = roomStateReducer(state, {
+      type: 'TOGGLE_VOTE',
+      participantId: HOST.id,
+      direction: 'next',
+    });
+    expect(state.pendingAdvanceEditionIndex).toBeNull();
+
+    // 2/2 unanimous vote schedules edition 1
+    state = roomStateReducer(state, {
+      type: 'TOGGLE_VOTE',
+      participantId: GUEST.id,
+      direction: 'next',
+    });
+    expect(state.pendingAdvanceEditionIndex).toBe(1);
+    expect(state.votes[HOST.id]).toBeNull();
+    expect(state.votes[GUEST.id]).toBeNull();
+
+    state = roomStateReducer(state, { type: 'CLEAR_PENDING_EDITION_ADVANCE' });
+    expect(state.pendingAdvanceEditionIndex).toBeNull();
+
+    // On final edition last page, voting next is blocked
+    state = roomStateReducer(state, {
+      type: 'SET_DOCUMENT',
+      document: DOC,
+      activeEditionIndex: 1,
+      initialPage: 5,
+    });
+    summary = getVotingSummary(state, HOST.id);
+    expect(summary.hasNextEdition).toBe(false);
+    expect(summary.canVoteNext).toBe(false);
+  });
 });
