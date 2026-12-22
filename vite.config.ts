@@ -38,8 +38,8 @@ export default defineConfig({
         ],
       },
       manifest: {
-        name: 'Sala de Leitura',
-        short_name: 'Sala de Leitura',
+        name: 'DuoHQ - Leitura Simultânea',
+        short_name: 'DuoHQ',
         description:
           'Leitura simultânea de HQs e livros (PDF, CBZ, CBR e EPUB) com amigos em tempo real',
         start_url: './',
