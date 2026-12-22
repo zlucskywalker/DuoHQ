@@ -8,6 +8,20 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   import.meta.url,
 ).toString();
 
+interface CanvasRenderState {
+  token: number;
+  activeTask: RenderTask | null;
+  tail: Promise<void>;
+}
+
+function isRenderingCancelled(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === 'RenderingCancelledException' ||
+      error.message.includes('Rendering cancelled'))
+  );
+}
+
 export async function parsePdfBuffer(
   buffer: ArrayBuffer,
   meta: { id: string; name: string; sizeBytes: number },
@@ -22,80 +36,128 @@ export async function parsePdfBuffer(
 
   const pdfDoc = await loadingTask.promise;
   const thumbnailCache = new Map<number, string>();
-  const activeCanvasTasks = new WeakMap<HTMLCanvasElement, RenderTask>();
+  const canvasStates = new WeakMap<HTMLCanvasElement, CanvasRenderState>();
+  const activeTasks = new Set<RenderTask>();
   let destroyed = false;
 
-  const renderPdfPage = async (
+  const getCanvasState = (canvas: HTMLCanvasElement): CanvasRenderState => {
+    let state = canvasStates.get(canvas);
+    if (!state) {
+      state = { token: 0, activeTask: null, tail: Promise.resolve() };
+      canvasStates.set(canvas, state);
+    }
+    return state;
+  };
+
+  const renderPdfPage = (
     pageNumber: number,
     canvas: HTMLCanvasElement,
     containerWidth: number,
     containerHeight: number,
   ): Promise<void> => {
-    if (destroyed) return;
+    if (destroyed) return Promise.resolve();
     const clampedPage = Math.min(Math.max(pageNumber, 1), pdfDoc.numPages);
+    const state = getCanvasState(canvas);
+    const myToken = ++state.token;
 
-    const existingTask = activeCanvasTasks.get(canvas);
-    if (existingTask) {
+    // Cancela imediatamente qualquer renderização anterior neste mesmo canvas
+    if (state.activeTask) {
       try {
-        existingTask.cancel();
+        state.activeTask.cancel();
       } catch {
-        // Ignore cancellation errors from completed renders
+        // Ignora erro caso a tarefa já tenha sido finalizada
       }
-      activeCanvasTasks.delete(canvas);
     }
 
-    const page = await pdfDoc.getPage(clampedPage);
-    if (destroyed) return;
+    const previousTail = state.tail;
 
-    const baseViewport = page.getViewport({ scale: 1 });
-    const safeWidth = Math.max(containerWidth, 280);
-    const safeHeight = Math.max(containerHeight, 320);
+    const run = async (): Promise<void> => {
+      await previousTail.catch(() => {
+        // Ignora falhas da renderização anterior já substituída
+      });
 
-    const fitScale = Math.min(
-      safeWidth / baseViewport.width,
-      safeHeight / baseViewport.height,
-    );
-    const dpr = Math.min(
-      typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
-      2.5,
-    );
+      if (destroyed || state.token !== myToken) return;
 
-    // Garante boa nitidez mesmo com pinch-to-zoom local até ~2.5x
-    const qualityBoost = Math.max(dpr, 1.5);
-    const renderViewport = page.getViewport({ scale: fitScale * qualityBoost });
+      const page = await pdfDoc.getPage(clampedPage);
+      if (destroyed || state.token !== myToken) return;
 
-    const context = canvas.getContext('2d');
-    if (!context) {
-      throw new Error('Contexto 2D do canvas não está disponível.');
-    }
+      const baseViewport = page.getViewport({ scale: 1 });
+      const safeWidth = Math.max(containerWidth, 280);
+      const safeHeight = Math.max(containerHeight, 320);
 
-    canvas.width = Math.ceil(renderViewport.width);
-    canvas.height = Math.ceil(renderViewport.height);
-    canvas.style.width = `${Math.floor(baseViewport.width * fitScale)}px`;
-    canvas.style.height = `${Math.floor(baseViewport.height * fitScale)}px`;
+      const fitScale = Math.min(
+        safeWidth / baseViewport.width,
+        safeHeight / baseViewport.height,
+      );
+      const dpr = Math.min(
+        typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+        2.5,
+      );
 
-    const renderTask = page.render({
-      canvasContext: context,
-      viewport: renderViewport,
-    });
-    activeCanvasTasks.set(canvas, renderTask);
+      // Garante boa nitidez mesmo com pinch-to-zoom local até ~2.5x
+      const qualityBoost = Math.max(dpr, 1.5);
+      const renderViewport = page.getViewport({ scale: fitScale * qualityBoost });
 
-    try {
-      await renderTask.promise;
-    } catch (error) {
-      if (
-        error instanceof Error &&
-        (error.name === 'RenderingCancelledException' ||
-          error.message.includes('Rendering cancelled'))
-      ) {
+      // Renderiza em um canvas offscreen dedicado para evitar "Cannot use the same canvas"
+      // e impedir flashes brancos ou quadros parciais durante resize/troca de página
+      const scratch = document.createElement('canvas');
+      scratch.width = Math.ceil(renderViewport.width);
+      scratch.height = Math.ceil(renderViewport.height);
+      const scratchCtx = scratch.getContext('2d');
+      if (!scratchCtx) {
+        throw new Error('Contexto 2D do canvas não está disponível.');
+      }
+
+      const renderTask = page.render({
+        canvasContext: scratchCtx,
+        viewport: renderViewport,
+      });
+      state.activeTask = renderTask;
+      activeTasks.add(renderTask);
+
+      try {
+        await renderTask.promise;
+      } catch (error) {
+        if (isRenderingCancelled(error)) {
+          return;
+        }
+        throw error;
+      } finally {
+        activeTasks.delete(renderTask);
+        if (state.activeTask === renderTask) {
+          state.activeTask = null;
+        }
+      }
+
+      if (destroyed || state.token !== myToken) {
+        scratch.width = 0;
+        scratch.height = 0;
         return;
       }
-      throw error;
-    } finally {
-      if (activeCanvasTasks.get(canvas) === renderTask) {
-        activeCanvasTasks.delete(canvas);
+
+      // Copia atomicamente para o canvas visível somente se esta ainda for a renderização mais recente
+      const visibleCtx = canvas.getContext('2d');
+      if (!visibleCtx) {
+        scratch.width = 0;
+        scratch.height = 0;
+        throw new Error('Contexto 2D do canvas não está disponível.');
       }
-    }
+
+      canvas.width = scratch.width;
+      canvas.height = scratch.height;
+      canvas.style.width = `${Math.floor(baseViewport.width * fitScale)}px`;
+      canvas.style.height = `${Math.floor(baseViewport.height * fitScale)}px`;
+      visibleCtx.clearRect(0, 0, canvas.width, canvas.height);
+      visibleCtx.drawImage(scratch, 0, 0);
+
+      scratch.width = 0;
+      scratch.height = 0;
+    };
+
+    const currentPromise = run();
+    // Garante que state.tail sempre resolva para não travar chamadas futuras
+    state.tail = currentPromise.catch(() => {});
+    return currentPromise;
   };
 
   const renderPdfThumbnail = async (
@@ -147,6 +209,14 @@ export async function parsePdfBuffer(
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      for (const task of activeTasks) {
+        try {
+          task.cancel();
+        } catch {
+          // ignore
+        }
+      }
+      activeTasks.clear();
       thumbnailCache.clear();
       void pdfDoc.destroy();
     },

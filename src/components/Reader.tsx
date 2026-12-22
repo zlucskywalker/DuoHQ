@@ -55,8 +55,8 @@ function SamplePageView({
   viewportWidth: number;
   viewportHeight: number;
 }) {
-  const safeW = Math.max(viewportWidth - 24, 180);
-  const safeH = Math.max(viewportHeight - 96, 180);
+  const safeW = Math.max((viewportWidth || 800) - 24, 180);
+  const safeH = Math.max((viewportHeight || 600) - 96, 180);
   const fitScale = Math.min(
     safeW / SAMPLE_PAGE_WIDTH,
     safeH / SAMPLE_PAGE_HEIGHT,
@@ -168,7 +168,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
   const scaleRef = useRef(1);
 
   const [scale, setScale] = useState(1);
-  const [viewport, setViewport] = useState({ width: 800, height: 600 });
+  const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [isRenderingPage, setIsRenderingPage] = useState(false);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [turnPulse, setTurnPulse] = useState<VoteDirection | null>(null);
@@ -202,8 +202,14 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
 
     const updateSize = () => {
       const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        setViewport({ width: rect.width, height: rect.height });
+      const nextWidth = Math.round(rect.width);
+      const nextHeight = Math.round(rect.height);
+      if (nextWidth > 0 && nextHeight > 0) {
+        setViewport((prev) =>
+          prev.width === nextWidth && prev.height === nextHeight
+            ? prev
+            : { width: nextWidth, height: nextHeight },
+        );
         parsedDoc.epubController?.resize();
         if (scaleRef.current <= 1.02) {
           void transformRef.current?.resetTransform(0);
@@ -247,6 +253,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
   // Renderiza página PDF
   useEffect(() => {
     if (parsedDoc.format !== 'pdf' || !parsedDoc.renderPdfPage) return;
+    if (viewport.width <= 0 || viewport.height <= 0) return;
     const canvas = pdfCanvasRef.current;
     if (!canvas) return;
 

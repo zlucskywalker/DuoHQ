@@ -129,7 +129,7 @@ export function RoomTopBar({
           </button>
 
           {documentName && (
-            <span className="hidden lg:inline-block text-xs text-[#8f96a6] truncate max-w-[200px] pl-1">
+            <span className="hidden xl:inline-block text-xs text-[#8f96a6] truncate max-w-[180px] pl-1">
               {documentName}
             </span>
           )}
