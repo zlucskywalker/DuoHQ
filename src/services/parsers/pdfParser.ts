@@ -22,6 +22,29 @@ function isRenderingCancelled(error: unknown): boolean {
   );
 }
 
+const MAX_CANVAS_DIMENSION = 3072;
+const MAX_CANVAS_AREA = 9_437_184;
+
+function clampRenderScale(
+  baseWidth: number,
+  baseHeight: number,
+  desiredScale: number,
+): number {
+  let scale = desiredScale;
+  const maxDimScale = Math.min(
+    MAX_CANVAS_DIMENSION / Math.max(baseWidth, 1),
+    MAX_CANVAS_DIMENSION / Math.max(baseHeight, 1),
+  );
+  if (scale > maxDimScale) {
+    scale = maxDimScale;
+  }
+  const area = baseWidth * scale * (baseHeight * scale);
+  if (area > MAX_CANVAS_AREA) {
+    scale *= Math.sqrt(MAX_CANVAS_AREA / area);
+  }
+  return Math.max(scale, 0.1);
+}
+
 export async function parsePdfBuffer(
   buffer: ArrayBuffer,
   meta: { id: string; name: string; sizeBytes: number },
@@ -36,6 +59,8 @@ export async function parsePdfBuffer(
 
   const pdfDoc = await loadingTask.promise;
   const thumbnailCache = new Map<number, string>();
+  const pendingThumbnails = new Map<number, Promise<string>>();
+  let thumbnailTail: Promise<void> = Promise.resolve();
   const canvasStates = new WeakMap<HTMLCanvasElement, CanvasRenderState>();
   const activeTasks = new Set<RenderTask>();
   let destroyed = false;
@@ -94,64 +119,69 @@ export async function parsePdfBuffer(
         2.5,
       );
 
-      // Garante boa nitidez mesmo com pinch-to-zoom local até ~2.5x
+      // Garante boa nitidez mesmo com pinch-to-zoom local até ~2.5x, respeitando limites de canvas mobile
       const qualityBoost = Math.max(dpr, 1.5);
-      const renderViewport = page.getViewport({ scale: fitScale * qualityBoost });
+      const safeScale = clampRenderScale(
+        baseViewport.width,
+        baseViewport.height,
+        fitScale * qualityBoost,
+      );
+      const renderViewport = page.getViewport({ scale: safeScale });
 
       // Renderiza em um canvas offscreen dedicado para evitar "Cannot use the same canvas"
       // e impedir flashes brancos ou quadros parciais durante resize/troca de página
       const scratch = document.createElement('canvas');
-      scratch.width = Math.ceil(renderViewport.width);
-      scratch.height = Math.ceil(renderViewport.height);
-      const scratchCtx = scratch.getContext('2d');
-      if (!scratchCtx) {
-        throw new Error('Contexto 2D do canvas não está disponível.');
-      }
-
-      const renderTask = page.render({
-        canvasContext: scratchCtx,
-        viewport: renderViewport,
-      });
-      state.activeTask = renderTask;
-      activeTasks.add(renderTask);
+      scratch.width = Math.max(1, Math.ceil(renderViewport.width));
+      scratch.height = Math.max(1, Math.ceil(renderViewport.height));
 
       try {
-        await renderTask.promise;
-      } catch (error) {
-        if (isRenderingCancelled(error)) {
+        const scratchCtx = scratch.getContext('2d');
+        if (!scratchCtx) {
+          throw new Error('Contexto 2D do canvas não está disponível.');
+        }
+
+        const renderTask = page.render({
+          canvasContext: scratchCtx,
+          viewport: renderViewport,
+        });
+        state.activeTask = renderTask;
+        activeTasks.add(renderTask);
+
+        try {
+          await renderTask.promise;
+        } catch (error) {
+          if (isRenderingCancelled(error)) {
+            return;
+          }
+          throw error;
+        } finally {
+          activeTasks.delete(renderTask);
+          if (state.activeTask === renderTask) {
+            state.activeTask = null;
+          }
+        }
+
+        if (destroyed || state.token !== myToken) {
           return;
         }
-        throw error;
-      } finally {
-        activeTasks.delete(renderTask);
-        if (state.activeTask === renderTask) {
-          state.activeTask = null;
+
+        // Copia atomicamente para o canvas visível somente se esta ainda for a renderização mais recente
+        const visibleCtx = canvas.getContext('2d');
+        if (!visibleCtx) {
+          throw new Error('Contexto 2D do canvas não está disponível.');
         }
-      }
 
-      if (destroyed || state.token !== myToken) {
+        canvas.width = scratch.width;
+        canvas.height = scratch.height;
+        // Limpa dimensões inline para que o CSS responsivo (max-w-full max-h-full w-auto h-auto) ajuste o quadro sem cortes
+        canvas.style.width = '';
+        canvas.style.height = '';
+        visibleCtx.clearRect(0, 0, canvas.width, canvas.height);
+        visibleCtx.drawImage(scratch, 0, 0);
+      } finally {
         scratch.width = 0;
         scratch.height = 0;
-        return;
       }
-
-      // Copia atomicamente para o canvas visível somente se esta ainda for a renderização mais recente
-      const visibleCtx = canvas.getContext('2d');
-      if (!visibleCtx) {
-        scratch.width = 0;
-        scratch.height = 0;
-        throw new Error('Contexto 2D do canvas não está disponível.');
-      }
-
-      canvas.width = scratch.width;
-      canvas.height = scratch.height;
-      canvas.style.width = `${Math.floor(baseViewport.width * fitScale)}px`;
-      canvas.style.height = `${Math.floor(baseViewport.height * fitScale)}px`;
-      visibleCtx.clearRect(0, 0, canvas.width, canvas.height);
-      visibleCtx.drawImage(scratch, 0, 0);
-
-      scratch.width = 0;
-      scratch.height = 0;
     };
 
     const currentPromise = run();
@@ -160,41 +190,83 @@ export async function parsePdfBuffer(
     return currentPromise;
   };
 
-  const renderPdfThumbnail = async (
+  const renderPdfThumbnail = (
     pageNumber: number,
     targetWidth = 220,
   ): Promise<string> => {
-    if (destroyed) return '';
+    if (destroyed) return Promise.resolve('');
     const clampedPage = Math.min(Math.max(pageNumber, 1), pdfDoc.numPages);
     const cached = thumbnailCache.get(clampedPage);
-    if (cached) return cached;
+    if (cached) return Promise.resolve(cached);
 
-    const page = await pdfDoc.getPage(clampedPage);
-    if (destroyed) return '';
+    const existing = pendingThumbnails.get(clampedPage);
+    if (existing) return existing;
 
-    const baseViewport = page.getViewport({ scale: 1 });
-    const scale = targetWidth / baseViewport.width;
-    const viewport = page.getViewport({ scale });
+    const previousTail = thumbnailTail;
+    const job = (async (): Promise<string> => {
+      await previousTail.catch(() => {});
+      if (destroyed) return '';
 
-    const offscreen = document.createElement('canvas');
-    offscreen.width = Math.max(1, Math.ceil(viewport.width));
-    offscreen.height = Math.max(1, Math.ceil(viewport.height));
-    const context = offscreen.getContext('2d');
-    if (!context) return '';
+      const page = await pdfDoc.getPage(clampedPage);
+      if (destroyed) return '';
 
-    context.fillStyle = '#181c24';
-    context.fillRect(0, 0, offscreen.width, offscreen.height);
+      const baseViewport = page.getViewport({ scale: 1 });
+      const scale = clampRenderScale(
+        baseViewport.width,
+        baseViewport.height,
+        targetWidth / Math.max(baseViewport.width, 1),
+      );
+      const viewport = page.getViewport({ scale });
 
-    await page.render({
-      canvasContext: context,
-      viewport,
-    }).promise;
+      const offscreen = document.createElement('canvas');
+      offscreen.width = Math.max(1, Math.ceil(viewport.width));
+      offscreen.height = Math.max(1, Math.ceil(viewport.height));
 
-    const dataUrl = offscreen.toDataURL('image/jpeg', 0.72);
-    if (!destroyed) {
-      thumbnailCache.set(clampedPage, dataUrl);
-    }
-    return dataUrl;
+      try {
+        const context = offscreen.getContext('2d');
+        if (!context) return '';
+
+        context.fillStyle = '#181c24';
+        context.fillRect(0, 0, offscreen.width, offscreen.height);
+
+        const renderTask = page.render({
+          canvasContext: context,
+          viewport,
+        });
+        activeTasks.add(renderTask);
+        try {
+          await renderTask.promise;
+        } catch (error) {
+          if (isRenderingCancelled(error)) {
+            return '';
+          }
+          throw error;
+        } finally {
+          activeTasks.delete(renderTask);
+        }
+
+        if (destroyed) return '';
+        const dataUrl = offscreen.toDataURL('image/jpeg', 0.72);
+        thumbnailCache.set(clampedPage, dataUrl);
+        return dataUrl;
+      } finally {
+        offscreen.width = 0;
+        offscreen.height = 0;
+      }
+    })();
+
+    pendingThumbnails.set(clampedPage, job);
+    thumbnailTail = job.then(
+      () => {},
+      () => {},
+    );
+    void job.finally(() => {
+      if (pendingThumbnails.get(clampedPage) === job) {
+        pendingThumbnails.delete(clampedPage);
+      }
+    });
+
+    return job;
   };
 
   return {
@@ -217,6 +289,7 @@ export async function parsePdfBuffer(
         }
       }
       activeTasks.clear();
+      pendingThumbnails.clear();
       thumbnailCache.clear();
       void pdfDoc.destroy();
     },

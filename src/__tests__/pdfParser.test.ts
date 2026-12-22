@@ -3,7 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const cancelledTasks: number[] = [];
 let nextTaskId = 1;
 const activeContexts = new Set<CanvasRenderingContext2D>();
+const createdCanvases: Array<{
+  width: number;
+  height: number;
+  style: { width: string; height: string };
+}> = [];
 const drawnDimensions: Array<{ width: number; height: number; sourceWidth: number; sourceHeight: number }> = [];
+const renderedThumbPages: number[] = [];
+let mockPageBaseWidth = 600;
+let mockPageBaseHeight = 800;
 
 vi.mock('pdfjs-dist', () => {
   return {
@@ -17,11 +25,20 @@ vi.mock('pdfjs-dist', () => {
           await new Promise((resolve) => setTimeout(resolve, pageNum === 1 ? 15 : 5));
           return {
             getViewport: ({ scale }: { scale: number }) => ({
-              width: 600 * scale,
-              height: 800 * scale,
+              width: mockPageBaseWidth * scale,
+              height: mockPageBaseHeight * scale,
             }),
-            render: ({ canvasContext }: { canvasContext: CanvasRenderingContext2D }) => {
+            render: ({
+              canvasContext,
+              viewport,
+            }: {
+              canvasContext: CanvasRenderingContext2D;
+              viewport: { width: number; height: number };
+            }) => {
               const taskId = nextTaskId++;
+              if (viewport.width <= 300) {
+                renderedThumbPages.push(pageNum);
+              }
               if (activeContexts.has(canvasContext)) {
                 throw new Error(
                   'Cannot use the same canvas during multiple render() operations. Use different canvas or ensure previous operations were cancelled or completed.',
@@ -64,7 +81,7 @@ vi.mock('pdfjs-dist', () => {
   };
 });
 
-function createFakeCanvas() {
+function createFakeCanvas(track = false) {
   const ctx = {
     clearRect: vi.fn(),
     fillRect: vi.fn(),
@@ -87,6 +104,10 @@ function createFakeCanvas() {
     toDataURL: vi.fn(() => 'data:image/jpeg;base64,abc'),
   };
 
+  if (track) {
+    createdCanvases.push(canvas);
+  }
+
   return canvas as unknown as HTMLCanvasElement;
 }
 
@@ -97,12 +118,16 @@ describe('pdfParser concurrency safety', () => {
   beforeEach(() => {
     cancelledTasks.length = 0;
     drawnDimensions.length = 0;
+    createdCanvases.length = 0;
+    renderedThumbPages.length = 0;
     activeContexts.clear();
     nextTaskId = 1;
+    mockPageBaseWidth = 600;
+    mockPageBaseHeight = 800;
 
     vi.stubGlobal('document', {
       createElement: (tag: string) => {
-        if (tag === 'canvas') return createFakeCanvas();
+        if (tag === 'canvas') return createFakeCanvas(true);
         throw new Error(`Unexpected element: ${tag}`);
       },
     });
@@ -122,7 +147,7 @@ describe('pdfParser concurrency safety', () => {
     }
   });
 
-  it('serializes overlapping renders via offscreen canvas and commits only the latest call', async () => {
+  it('serializes overlapping renders via offscreen canvas, clears inline sizes, and zeroes scratch buffers', async () => {
     const { parsePdfBuffer } = await import('@/services/parsers/pdfParser');
     const doc = await parsePdfBuffer(new ArrayBuffer(16), {
       id: 'pdf-test',
@@ -131,6 +156,8 @@ describe('pdfParser concurrency safety', () => {
     });
 
     const visibleCanvas = createFakeCanvas();
+    visibleCanvas.style.width = '300px';
+    visibleCanvas.style.height = '400px';
 
     // Dispara 3 chamadas simultâneas simulando mount + resize + troca de página
     const r1 = doc.renderPdfPage!(1, visibleCanvas, 800, 600);
@@ -149,8 +176,64 @@ describe('pdfParser concurrency safety', () => {
     expect(drawnDimensions).toHaveLength(1);
     expect(visibleCanvas.width).toBe(Math.ceil(600 * expectedFitScale * expectedQuality));
     expect(visibleCanvas.height).toBe(Math.ceil(800 * expectedFitScale * expectedQuality));
-    expect(visibleCanvas.style.width).toBe(`${Math.floor(600 * expectedFitScale)}px`);
-    expect(visibleCanvas.style.height).toBe(`${Math.floor(800 * expectedFitScale)}px`);
+    expect(visibleCanvas.style.width).toBe('');
+    expect(visibleCanvas.style.height).toBe('');
+
+    // Todos os canvases scratch devem ter sido zerados no finally
+    for (const scratch of createdCanvases) {
+      expect(scratch.width).toBe(0);
+      expect(scratch.height).toBe(0);
+    }
+
+    doc.destroy();
+  });
+
+  it('clamps oversized viewports and high DPR within 3072 px', async () => {
+    vi.stubGlobal('window', { devicePixelRatio: 3 });
+    mockPageBaseWidth = 1000;
+    mockPageBaseHeight = 1500;
+
+    const { parsePdfBuffer } = await import('@/services/parsers/pdfParser');
+    const doc = await parsePdfBuffer(new ArrayBuffer(16), {
+      id: 'pdf-clamp',
+      name: 'Oversized.pdf',
+      sizeBytes: 16,
+    });
+
+    const visibleCanvas = createFakeCanvas();
+    await doc.renderPdfPage!(1, visibleCanvas, 4000, 4000);
+
+    expect(visibleCanvas.width).toBeLessThanOrEqual(3072);
+    expect(visibleCanvas.height).toBeLessThanOrEqual(3072);
+    expect(visibleCanvas.width * visibleCanvas.height).toBeLessThanOrEqual(9_437_184);
+    expect(visibleCanvas.height).toBe(3072);
+
+    doc.destroy();
+  });
+
+  it('deduplicates concurrent renderPdfThumbnail calls and zeroes offscreen canvas', async () => {
+    const { parsePdfBuffer } = await import('@/services/parsers/pdfParser');
+    const doc = await parsePdfBuffer(new ArrayBuffer(16), {
+      id: 'pdf-thumb',
+      name: 'Thumbs.pdf',
+      sizeBytes: 16,
+    });
+
+    const [t1, t2, t3] = await Promise.all([
+      doc.renderPdfThumbnail!(3, 220),
+      doc.renderPdfThumbnail!(3, 220),
+      doc.renderPdfThumbnail!(4, 220),
+    ]);
+
+    expect(t1).toBe('data:image/jpeg;base64,abc');
+    expect(t2).toBe(t1);
+    expect(t3).toBe('data:image/jpeg;base64,abc');
+    expect(renderedThumbPages).toEqual([3, 4]);
+    expect(createdCanvases.length).toBe(2);
+    for (const offscreen of createdCanvases) {
+      expect(offscreen.width).toBe(0);
+      expect(offscreen.height).toBe(0);
+    }
 
     doc.destroy();
   });

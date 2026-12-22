@@ -30,6 +30,7 @@ interface ReaderProps {
   votingSummary: VotingSummary;
   onVote: (direction: VoteDirection) => void;
   onClearVote: () => void;
+  hudVisible?: boolean;
   onToggleHud: () => void;
   onZoomScaleChange?: (scale: number) => void;
 }
@@ -50,13 +51,15 @@ function SamplePageView({
   page,
   viewportWidth,
   viewportHeight,
+  verticalInset,
 }: {
   page: SamplePageData;
   viewportWidth: number;
   viewportHeight: number;
+  verticalInset: number;
 }) {
   const safeW = Math.max((viewportWidth || 800) - 24, 180);
-  const safeH = Math.max((viewportHeight || 600) - 96, 180);
+  const safeH = Math.max((viewportHeight || 600) - verticalInset, 180);
   const fitScale = Math.min(
     safeW / SAMPLE_PAGE_WIDTH,
     safeH / SAMPLE_PAGE_HEIGHT,
@@ -145,6 +148,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     votingSummary,
     onVote,
     onClearVote,
+    hudVisible = true,
     onToggleHud,
     onZoomScaleChange,
   },
@@ -170,6 +174,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
   const [scale, setScale] = useState(1);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [isRenderingPage, setIsRenderingPage] = useState(false);
+  const [hasRenderedPdf, setHasRenderedPdf] = useState(false);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [turnPulse, setTurnPulse] = useState<VoteDirection | null>(null);
 
@@ -242,6 +247,11 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     syncScale(1);
   }, [currentPage, parsedDoc.id]);
 
+  // Oculta canvas PDF até a primeira página do novo documento ser renderizada
+  useEffect(() => {
+    setHasRenderedPdf(false);
+  }, [parsedDoc.id]);
+
   // Pulso visual discreto na borda quando ocorre virada unânime
   useEffect(() => {
     if (!lastTurnDirection || turnEpoch === 0) return;
@@ -269,7 +279,10 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
         Math.max(viewport.height - 28, 320),
       )
       .then(() => {
-        if (!cancelled) setIsRenderingPage(false);
+        if (!cancelled) {
+          setHasRenderedPdf(true);
+          setIsRenderingPage(false);
+        }
       })
       .catch((err) => {
         if (!cancelled) {
@@ -495,6 +508,13 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
   const leftActive = votingSummary.prevVotes > 0 || turnPulse === 'prev';
   const rightActive = votingSummary.nextVotes > 0 || turnPulse === 'next';
 
+  const hasRoomForHud = viewport.height === 0 || viewport.height >= 520;
+  const framePaddingClass =
+    hudVisible && hasRoomForHud
+      ? 'pt-16 pb-14 px-2 sm:px-4'
+      : 'p-2 sm:p-4';
+  const sampleVerticalInset = hudVisible && hasRoomForHud ? 132 : 36;
+
   return (
     <div
       ref={stageRef}
@@ -530,38 +550,51 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
           contentClass="reader-zoom-content"
         >
           {parsedDoc.format === 'pdf' && (
-            <div className="w-full h-full flex items-center justify-center p-2 sm:p-4">
+            <div
+              className={`w-full h-full min-w-0 min-h-0 flex items-center justify-center transition-[padding] duration-200 ${framePaddingClass}`}
+            >
               <canvas
                 ref={pdfCanvasRef}
-                className="block rounded-xs shadow-[0_20px_60px_rgba(0,0,0,0.65)] bg-[#14171d] object-contain max-w-full max-h-full mx-auto"
+                className={`block max-w-full max-h-full w-auto h-auto rounded-xs shadow-[0_20px_60px_rgba(0,0,0,0.65)] transition-opacity duration-150 ${
+                  hasRenderedPdf ? 'opacity-100' : 'opacity-0'
+                }`}
               />
             </div>
           )}
 
           {parsedDoc.format === 'cbz' && currentCbzUrl && (
-            <div className="w-full h-full flex items-center justify-center p-1 sm:p-3">
+            <div
+              className={`w-full h-full min-w-0 min-h-0 flex items-center justify-center transition-[padding] duration-200 ${framePaddingClass}`}
+            >
               <img
                 src={currentCbzUrl}
                 alt={`Página ${currentPage}`}
                 draggable={false}
-                className="max-w-full max-h-dvh object-contain mx-auto block select-none shadow-[0_20px_60px_rgba(0,0,0,0.65)]"
+                className="max-w-full max-h-full w-auto h-auto rounded-xs object-contain mx-auto block select-none shadow-[0_20px_60px_rgba(0,0,0,0.65)]"
               />
             </div>
           )}
 
           {parsedDoc.format === 'epub' && (
             <div
-              ref={epubContainerRef}
-              className="epub-stage w-[min(94vw,760px)] h-[min(88dvh,920px)] mx-auto bg-[#0f1115] rounded-md overflow-hidden"
-            />
+              className={`w-full h-full min-w-0 min-h-0 flex items-center justify-center transition-[padding] duration-200 ${framePaddingClass}`}
+            >
+              <div
+                ref={epubContainerRef}
+                className="epub-stage w-[min(94vw,760px)] h-full max-h-[920px] mx-auto bg-[#0f1115] rounded-md overflow-hidden"
+              />
+            </div>
           )}
 
           {parsedDoc.format === 'sample' && currentSamplePage && (
-            <div className="w-full h-full flex items-center justify-center p-2 sm:p-4">
+            <div
+              className={`w-full h-full min-w-0 min-h-0 flex items-center justify-center transition-[padding] duration-200 ${framePaddingClass}`}
+            >
               <SamplePageView
                 page={currentSamplePage}
                 viewportWidth={viewport.width}
                 viewportHeight={viewport.height}
+                verticalInset={sampleVerticalInset}
               />
             </div>
           )}

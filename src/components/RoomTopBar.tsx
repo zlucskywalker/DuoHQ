@@ -177,7 +177,7 @@ export function RoomTopBar({
             <div
               role="group"
               aria-label="Zoom local"
-              className="hidden sm:flex items-center bg-[#161920] rounded-lg p-0.5 border border-white/[0.07] shrink-0"
+              className="hidden md:flex items-center bg-[#161920] rounded-lg p-0.5 border border-white/[0.07] shrink-0"
             >
               <button
                 id="zoom-out-btn"

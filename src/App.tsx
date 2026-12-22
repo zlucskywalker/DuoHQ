@@ -303,6 +303,7 @@ export function App() {
           votingSummary={room.votingSummary}
           onVote={room.toggleVote}
           onClearVote={room.clearVote}
+          hudVisible={effectiveHudVisible}
           onToggleHud={() => setHudVisible((prev) => !prev)}
           onZoomScaleChange={setZoomScale}
         />
