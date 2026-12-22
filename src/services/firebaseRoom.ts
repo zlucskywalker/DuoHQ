@@ -378,6 +378,9 @@ export function firebaseRoomToSharedState(
 
 function formatFirebaseError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err ?? '');
+  if (raw.trim() === 'set') {
+    return 'A sala foi atualizada simultaneamente. Tente novamente.';
+  }
   if (/PERMISSION_DENIED/i.test(raw)) {
     return 'Permissão negada no Firebase Realtime Database. Confira as regras de leitura/escrita em /rooms.';
   }
@@ -518,6 +521,29 @@ export class FirebaseRoomSession {
     this.unsubscribers = [];
   }
 
+  private async runRoomTransactionWithRetry(
+    updater: (current: unknown) => unknown,
+    maxAttempts = 3,
+  ): Promise<void> {
+    const roomRef = this.getRoomRef();
+    if (!roomRef || this.destroyed) return;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        await runTransaction(roomRef, updater);
+        return;
+      } catch (err) {
+        const isSetAbort = err instanceof Error && err.message === 'set';
+        if (!isSetAbort || attempt >= maxAttempts || this.destroyed) {
+          throw err;
+        }
+        await new Promise<void>((resolve) => {
+          globalThis.setTimeout(resolve, 120 * attempt);
+        });
+      }
+    }
+  }
+
   private maybeResolveQuorumAfterChange(record: FirebaseRoomRecord): void {
     if (this.destroyed || this.autoResolveInFlight || record.mode !== 'page') {
       return;
@@ -536,19 +562,22 @@ export class FirebaseRoomSession {
       (!hostPresent && readySorted[0]?.[0] === this.localUserId);
 
     if (!shouldAct) return;
-    const roomRef = this.getRoomRef();
-    if (!roomRef) return;
+    if (!this.getRoomRef()) return;
 
     this.autoResolveInFlight = true;
-    void runTransaction(roomRef, (current) => {
+    void this.runRoomTransactionWithRetry((current) => {
       if (current === null) return current;
       if (typeof current !== 'object') return undefined;
       const room = current as FirebaseRoomRecord;
       const next = resolveUnanimousFirebaseTurn(room);
       return next === room ? undefined : next;
-    }).finally(() => {
-      this.autoResolveInFlight = false;
-    });
+    })
+      .catch(() => {
+        // ignore transient transaction abort
+      })
+      .finally(() => {
+        this.autoResolveInFlight = false;
+      });
   }
 
   start(): void {
@@ -799,127 +828,106 @@ export class FirebaseRoomSession {
       await this.bootstrapPromise;
     }
     const roomRef = this.getRoomRef();
-    if (!roomRef || this.destroyed) return;
+    if (!roomRef || !this.db || this.destroyed) return;
 
     this.localReady = true;
     const now = Date.now();
-    await runTransaction(roomRef, (raw) => {
-      const current = (raw ?? {
-        hostId: this.localUserId,
-        createdAt: now,
-        updatedAt: now,
-        mode: 'page',
-        currentPage: 1,
-        activeEditionIndex: 0,
-        participants: {},
-      }) as FirebaseRoomRecord;
+    let currentParticipants = this.lastKnownRoom?.participants;
+    let currentTurnEpoch = this.lastKnownRoom?.turnEpoch ?? 0;
 
-      const totalPages = params.source
-        ? Math.max(0, Math.round(params.totalPages ?? params.source.totalPages ?? 0))
-        : 0;
-      const initialPage =
-        totalPages > 0
-          ? Math.min(Math.max(Math.round(params.initialPage ?? 1), 1), totalPages)
-          : 1;
-      const nextEditionIndex = params.source
-        ? Math.max(0, Math.round(params.activeEditionIndex ?? 0))
-        : 0;
+    if (!currentParticipants) {
+      const snap = await get(roomRef);
+      if (this.destroyed) return;
+      const val = snap.exists() ? (snap.val() as FirebaseRoomRecord | null) : null;
+      currentParticipants = val?.participants;
+      currentTurnEpoch = val?.turnEpoch ?? currentTurnEpoch;
+    }
 
-      const nextParticipants: Record<string, FirebaseParticipantRecord> = {};
-      for (const [uid, p] of getParticipantEntries(current.participants)) {
-        nextParticipants[uid] = {
-          ...p,
-          vote: null,
-          ready:
-            !params.source || uid === this.localUserId
-              ? true
-              : (params.guestInitialReady ?? false),
-        };
+    const totalPages = params.source
+      ? Math.max(0, Math.round(params.totalPages ?? params.source.totalPages ?? 0))
+      : 0;
+    const initialPage =
+      totalPages > 0
+        ? Math.min(Math.max(Math.round(params.initialPage ?? 1), 1), totalPages)
+        : 1;
+    const nextEditionIndex = params.source
+      ? Math.max(0, Math.round(params.activeEditionIndex ?? 0))
+      : 0;
+
+    const patch: Record<string, unknown> = {
+      source: params.source
+        ? stripUndefinedDeep({ ...params.source, totalPages })
+        : null,
+      totalPages,
+      currentPage: initialPage,
+      activeEditionIndex: nextEditionIndex,
+      mode: 'page',
+      turnEpoch: currentTurnEpoch + 1,
+      lastTurnDirection: null,
+      updatedAt: now,
+    };
+
+    const entries = getParticipantEntries(currentParticipants);
+    let hasLocal = false;
+    for (const [uid] of entries) {
+      if (uid === this.localUserId) {
+        hasLocal = true;
       }
+      patch[`participants/${uid}/vote`] = null;
+      patch[`participants/${uid}/ready`] =
+        !params.source || uid === this.localUserId
+          ? true
+          : (params.guestInitialReady ?? false);
+    }
 
-      if (!nextParticipants[this.localUserId]) {
-        nextParticipants[this.localUserId] = {
-          name: this.nickname,
-          isHost: this.role === 'host',
-          ready: true,
-          vote: null,
-          joinedAt: now,
-        };
-      }
-
-      return stripUndefinedDeep<FirebaseRoomRecord>({
-        ...current,
-        source: params.source ? { ...params.source, totalPages } : null,
-        totalPages,
-        currentPage: initialPage,
-        activeEditionIndex: nextEditionIndex,
-        mode: 'page',
-        participants: nextParticipants,
-        turnEpoch: (current.turnEpoch ?? 0) + 1,
-        lastTurnDirection: null,
-        updatedAt: now,
+    if (!hasLocal) {
+      patch[`participants/${this.localUserId}`] = stripUndefinedDeep({
+        name: this.nickname,
+        isHost: this.role === 'host',
+        ready: true,
+        vote: null,
+        joinedAt: this.localJoinedAt,
       });
-    });
+    }
+
+    await update(roomRef, patch);
   }
 
   async reportDocumentTotalPages(docId: string, totalPages: number): Promise<void> {
     const roomRef = this.getRoomRef();
     if (!roomRef || this.destroyed || totalPages <= 0) return;
 
-    await runTransaction(roomRef, (raw) => {
-      if (raw === null) return raw;
-      if (typeof raw !== 'object') return undefined;
-      const current = raw as FirebaseRoomRecord;
-      if (!current.source) return undefined;
-      if (current.source.docId && current.source.docId !== docId) {
-        return undefined;
-      }
-      if (getEffectiveTotalPages(current) > 0) return undefined;
-      return stripUndefinedDeep<FirebaseRoomRecord>({
-        ...current,
-        totalPages: Math.round(totalPages),
-        source: {
-          ...current.source,
-          totalPages: Math.round(totalPages),
-        },
-        updatedAt: Date.now(),
-      });
+    const current = this.lastKnownRoom;
+    if (current) {
+      if (!current.source) return;
+      if (current.source.docId && current.source.docId !== docId) return;
+      if (getEffectiveTotalPages(current) > 0) return;
+    }
+
+    const rounded = Math.round(totalPages);
+    await update(roomRef, {
+      totalPages: rounded,
+      'source/totalPages': rounded,
+      updatedAt: Date.now(),
     });
   }
 
   async setLocalReady(ready: boolean): Promise<void> {
     this.localReady = ready;
-    const roomRef = this.getRoomRef();
-    if (!roomRef || this.destroyed) return;
+    if (!this.hasJoinedRoom || this.destroyed) return;
+    const participantRef = this.getParticipantRef();
+    if (!participantRef) return;
 
-    const now = Date.now();
-    await runTransaction(roomRef, (raw) => {
-      if (raw === null) return raw;
-      if (typeof raw !== 'object') return undefined;
-      const current = raw as FirebaseRoomRecord;
-      const existing = current.participants?.[this.localUserId];
-      if (!existing) return undefined;
-      const updated: FirebaseRoomRecord = {
-        ...current,
-        participants: {
-          ...(current.participants ?? {}),
-          [this.localUserId]: {
-            ...existing,
-            ready,
-            ...(ready ? {} : { vote: null }),
-          },
-        },
-        updatedAt: now,
-      };
-      return ready ? updated : resolveUnanimousFirebaseTurn(updated, now);
-    });
+    await update(
+      participantRef,
+      ready ? { ready: true } : { ready: false, vote: null },
+    );
   }
 
   async toggleVote(direction: VoteDirection): Promise<void> {
-    const roomRef = this.getRoomRef();
-    if (!roomRef || this.destroyed) return;
+    if (!this.getRoomRef() || this.destroyed) return;
 
-    await runTransaction(roomRef, (raw) => {
+    await this.runRoomTransactionWithRetry((raw) => {
       if (raw === null) return raw;
       if (typeof raw !== 'object') return undefined;
       const current = raw as FirebaseRoomRecord;
@@ -941,19 +949,16 @@ export class FirebaseRoomSession {
   async setReadingMode(mode: ReadingMode): Promise<void> {
     const roomRef = this.getRoomRef();
     if (!roomRef || this.destroyed) return;
+    if (this.lastKnownRoom?.mode === mode) return;
 
-    await runTransaction(roomRef, (raw) => {
-      if (raw === null) return raw;
-      if (typeof raw !== 'object') return undefined;
-      const current = raw as FirebaseRoomRecord;
-      if (current.mode === mode) return undefined;
-      return stripUndefinedDeep<FirebaseRoomRecord>({
-        ...current,
-        mode,
-        participants: clearParticipantVotes(current.participants ?? {}, false),
-        updatedAt: Date.now(),
-      });
-    });
+    const patch: Record<string, unknown> = {
+      mode,
+      updatedAt: Date.now(),
+    };
+    for (const [uid] of getParticipantEntries(this.lastKnownRoom?.participants)) {
+      patch[`participants/${uid}/vote`] = null;
+    }
+    await update(roomRef, patch);
   }
 
   async jumpToPage(page: number): Promise<void> {
@@ -961,36 +966,41 @@ export class FirebaseRoomSession {
     if (!roomRef || this.destroyed) return;
 
     const now = Date.now();
-    await runTransaction(roomRef, (raw) => {
-      if (raw === null) return raw;
-      if (typeof raw !== 'object') return undefined;
-      const current = raw as FirebaseRoomRecord;
-      const hasVotes = getParticipantEntries(current.participants).some(
-        ([, p]) => p.vote != null,
-      );
-      const totalPages = getEffectiveTotalPages(current);
-      if (totalPages <= 0) {
-        if (current.mode === 'page' && !hasVotes) return undefined;
-        return stripUndefinedDeep<FirebaseRoomRecord>({
-          ...current,
-          mode: 'page',
-          participants: clearParticipantVotes(current.participants ?? {}, false),
-          updatedAt: now,
-        });
-      }
-      const clampedPage = Math.min(Math.max(Math.round(page), 1), totalPages);
-      const changed = clampedPage !== current.currentPage;
-      if (!changed && current.mode === 'page' && !hasVotes) return undefined;
-      return stripUndefinedDeep<FirebaseRoomRecord>({
-        ...current,
-        currentPage: clampedPage,
+    const current = this.lastKnownRoom;
+    const participants = getParticipantEntries(current?.participants);
+    const hasVotes = participants.some(([, p]) => p.vote != null);
+    const totalPages = current ? getEffectiveTotalPages(current) : 0;
+
+    if (totalPages <= 0) {
+      if (current?.mode === 'page' && !hasVotes) return;
+      const patch: Record<string, unknown> = {
         mode: 'page',
-        participants: clearParticipantVotes(current.participants ?? {}, false),
-        turnEpoch: changed ? (current.turnEpoch ?? 0) + 1 : (current.turnEpoch ?? 0),
-        lastTurnDirection: null,
         updatedAt: now,
-      });
-    });
+      };
+      for (const [uid] of participants) {
+        patch[`participants/${uid}/vote`] = null;
+      }
+      await update(roomRef, patch);
+      return;
+    }
+
+    const clampedPage = Math.min(Math.max(Math.round(page), 1), totalPages);
+    const changed = clampedPage !== current?.currentPage;
+    if (!changed && current?.mode === 'page' && !hasVotes) return;
+
+    const patch: Record<string, unknown> = {
+      currentPage: clampedPage,
+      mode: 'page',
+      turnEpoch: changed
+        ? (current?.turnEpoch ?? 0) + 1
+        : (current?.turnEpoch ?? 0),
+      lastTurnDirection: null,
+      updatedAt: now,
+    };
+    for (const [uid] of participants) {
+      patch[`participants/${uid}/vote`] = null;
+    }
+    await update(roomRef, patch);
   }
 
   async updateSourceTransferStatus(params: {
@@ -1008,40 +1018,36 @@ export class FirebaseRoomSession {
     const roomRef = this.getRoomRef();
     if (!roomRef || this.destroyed) return;
 
-    await runTransaction(roomRef, (raw) => {
-      if (raw === null) return raw;
-      if (typeof raw !== 'object') return undefined;
-      const current = raw as FirebaseRoomRecord;
-      if (!current.source || current.source.docId !== params.docId) {
-        return undefined;
-      }
+    const snap = await get(roomRef);
+    if (!snap.exists() || this.destroyed) return;
+    const current = snap.val() as FirebaseRoomRecord;
+    if (!current?.source || current.source.docId !== params.docId) {
+      return;
+    }
 
-      const nextTotalPages =
-        typeof params.totalPages === 'number' && params.totalPages > 0
-          ? Math.round(params.totalPages)
-          : current.totalPages;
+    const patch: Record<string, unknown> = {
+      'source/transferStatus': params.transferStatus,
+      updatedAt: Date.now(),
+    };
+    if (params.fileTransferId !== undefined) {
+      patch['source/fileTransferId'] = params.fileTransferId;
+    }
+    if (params.chunkSize !== undefined) {
+      patch['source/chunkSize'] = params.chunkSize;
+    }
+    if (params.totalChunks !== undefined) {
+      patch['source/totalChunks'] = params.totalChunks;
+    }
+    if (params.sizeBytes !== undefined) {
+      patch['source/sizeBytes'] = params.sizeBytes;
+    }
+    if (typeof params.totalPages === 'number' && params.totalPages > 0) {
+      const rounded = Math.round(params.totalPages);
+      patch['source/totalPages'] = rounded;
+      patch.totalPages = rounded;
+    }
 
-      return stripUndefinedDeep<FirebaseRoomRecord>({
-        ...current,
-        totalPages: nextTotalPages,
-        source: {
-          ...current.source,
-          transferStatus: params.transferStatus,
-          ...(params.fileTransferId !== undefined
-            ? { fileTransferId: params.fileTransferId }
-            : {}),
-          ...(params.chunkSize !== undefined ? { chunkSize: params.chunkSize } : {}),
-          ...(params.totalChunks !== undefined
-            ? { totalChunks: params.totalChunks }
-            : {}),
-          ...(params.sizeBytes !== undefined ? { sizeBytes: params.sizeBytes } : {}),
-          ...(typeof params.totalPages === 'number' && params.totalPages > 0
-            ? { totalPages: Math.round(params.totalPages) }
-            : {}),
-        },
-        updatedAt: Date.now(),
-      });
-    });
+    await update(roomRef, patch);
   }
 
   async sendChatMessage(text: string): Promise<void> {
@@ -1075,6 +1081,22 @@ export class FirebaseRoomSession {
       return;
     }
     if (this.isCurrentlyConnected) {
+      const participantRef = this.getParticipantRef();
+      const existing = this.lastKnownRoom?.participants?.[this.localUserId];
+      if (
+        participantRef &&
+        existing &&
+        existing.name === this.nickname &&
+        existing.isHost === (this.role === 'host') &&
+        existing.ready === this.localReady
+      ) {
+        void onDisconnect(participantRef)
+          .remove()
+          .catch(() => {
+            // ignore
+          });
+        return;
+      }
       this.presenceNeedsSync = true;
       void this.ensurePresence().catch(() => {
         // ignore

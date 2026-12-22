@@ -45,6 +45,36 @@ const {
   });
   const mockUpdate = vi.fn(async (target: { path: string }, value: unknown) => {
     callOrder.push(`update:${target.path}`);
+    if (value && typeof value === 'object') {
+      const existingSnap = mockSnapshots.get(target.path);
+      const base =
+        existingSnap?.exists() &&
+        existingSnap.val() &&
+        typeof existingSnap.val() === 'object'
+          ? JSON.parse(JSON.stringify(existingSnap.val()))
+          : {};
+      for (const [rawKey, entry] of Object.entries(value as Record<string, unknown>)) {
+        const parts = rawKey.split('/');
+        let cursor = base as Record<string, unknown>;
+        for (let i = 0; i < parts.length - 1; i += 1) {
+          const part = parts[i];
+          if (!cursor[part] || typeof cursor[part] !== 'object') {
+            cursor[part] = {};
+          }
+          cursor = cursor[part] as Record<string, unknown>;
+        }
+        const leaf = parts[parts.length - 1];
+        if (entry === null) {
+          delete cursor[leaf];
+        } else {
+          cursor[leaf] = entry;
+        }
+      }
+      mockSnapshots.set(target.path, {
+        exists: () => true,
+        val: () => base,
+      });
+    }
     return value;
   });
   const mockRemove = vi.fn(async (target: { path: string }) => {
@@ -624,6 +654,105 @@ describe('FirebaseRoomSession lifecycle', () => {
     expect(updated.source?.chunkSize).toBe(1024);
     expect(updated.source?.totalChunks).toBe(4);
     expect(updated.totalPages).toBe(22);
+
+    session.destroy();
+  });
+
+  it('setDocumentSource uses update() instead of runTransaction()', async () => {
+    const session = createFirebaseRoomSession({
+      roomCode: 'DUO-4821',
+      role: 'host',
+      nickname: 'Ana',
+      localUserId: 'u-host',
+      callbacks: { onStatusChange: vi.fn() },
+    });
+
+    session.start();
+    await flushAsync();
+    mockUpdate.mockClear();
+    mockRunTransaction.mockClear();
+
+    await session.setDocumentSource({
+      source: {
+        type: 'drive-file',
+        driveFileId: 'drive-1',
+        docId: 'drive-1-ed-1',
+        fileName: 'hq.pdf',
+        mimeType: 'application/pdf',
+        totalPages: 18,
+      },
+      initialPage: 1,
+      totalPages: 18,
+    });
+
+    expect(mockRunTransaction).not.toHaveBeenCalled();
+    expect(mockUpdate).toHaveBeenCalledWith(
+      { path: 'rooms/DUO-4821' },
+      expect.objectContaining({
+        totalPages: 18,
+        currentPage: 1,
+        mode: 'page',
+      }),
+    );
+
+    session.destroy();
+  });
+
+  it('setLocalReady updates only the participant path without runTransaction()', async () => {
+    const session = createFirebaseRoomSession({
+      roomCode: 'DUO-4821',
+      role: 'host',
+      nickname: 'Ana',
+      localUserId: 'u-host',
+      callbacks: { onStatusChange: vi.fn() },
+    });
+
+    session.start();
+    await flushAsync();
+    mockUpdate.mockClear();
+    mockRunTransaction.mockClear();
+
+    await session.setLocalReady(false);
+
+    expect(mockRunTransaction).not.toHaveBeenCalled();
+    expect(mockUpdate).toHaveBeenCalledWith(
+      { path: 'rooms/DUO-4821/participants/u-host' },
+      { ready: false, vote: null },
+    );
+
+    session.destroy();
+  });
+
+  it('toggleVote automatically retries once when Firebase throws Error("set")', async () => {
+    mockSnapshots.set('rooms/DUO-4821', {
+      exists: () => true,
+      val: () =>
+        room({
+          participants: {
+            'u-host': { name: 'Ana', isHost: true, ready: true, vote: null, joinedAt: 1 },
+            'u-guest': { name: 'Lucas', isHost: false, ready: true, vote: null, joinedAt: 2 },
+          },
+        }),
+    });
+
+    const session = createFirebaseRoomSession({
+      roomCode: 'DUO-4821',
+      role: 'host',
+      nickname: 'Ana',
+      localUserId: 'u-host',
+      callbacks: { onStatusChange: vi.fn() },
+    });
+
+    session.start();
+    await flushAsync();
+
+    mockRunTransaction.mockRejectedValueOnce(new Error('set'));
+
+    await session.toggleVote('next');
+
+    expect(mockRunTransaction).toHaveBeenCalledTimes(2);
+    const updated = mockSnapshots.get('rooms/DUO-4821')?.val() as FirebaseRoomRecord;
+    expect(updated.participants?.['u-host']?.vote).toBe('next');
 
     session.destroy();
   });
