@@ -6,6 +6,8 @@ import {
   parseUrlStateFromSearch,
 } from '@/utils/inviteLink';
 import {
+  buildDuoRoomCode,
+  extractRoomDigits,
   generateRoomCode,
   isValidRoomCode,
   normalizeRoomCode,
@@ -19,6 +21,21 @@ describe('roomCode and inviteLink', () => {
     expect(normalizeRoomCode('  duo 4821! ')).toBe('DUO-4821');
     expect(normalizeRoomCode('Duo-4821')).toBe('DUO-4821');
     expect(isValidRoomCode('AB')).toBe(false);
+  });
+
+  it('extracts numeric room digits and builds DUO- codes from raw numbers, codes, and invite URLs', () => {
+    expect(extractRoomDigits('4821')).toBe('4821');
+    expect(buildDuoRoomCode('4821')).toBe('DUO-4821');
+    expect(extractRoomDigits('DUO-4821')).toBe('4821');
+    expect(buildDuoRoomCode('duo 4821')).toBe('DUO-4821');
+    expect(
+      extractRoomDigits('https://zlucskywalker.github.io/DuoHQ/?sala=DUO-9312&pagina=5'),
+    ).toBe('9312');
+    expect(
+      buildDuoRoomCode('https://zlucskywalker.github.io/DuoHQ/?sala=DUO-9312&pagina=5'),
+    ).toBe('DUO-9312');
+    expect(extractRoomDigits('')).toBe('');
+    expect(buildDuoRoomCode('abc')).toBe('');
   });
 
   it('prefers VITE_PUBLIC_URL and includes optional Drive folder/file params in invite URLs', () => {

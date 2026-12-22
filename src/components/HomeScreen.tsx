@@ -15,7 +15,12 @@ import {
 import { buildInviteUrl } from '@/utils/inviteLink';
 import type { DriveBookmarkTarget } from '@/utils/inviteLink';
 import type { SavedHostedRoom } from '@/utils/hostedRooms';
-import { isValidRoomCode, normalizeRoomCode } from '@/utils/roomCode';
+import {
+  buildDuoRoomCode,
+  extractRoomDigits,
+  isValidRoomCode,
+  ROOM_PREFIX,
+} from '@/utils/roomCode';
 
 interface HomeScreenProps {
   nickname: string;
@@ -124,17 +129,22 @@ export function HomeScreen({
   onDismissInvite,
   onDismissUrlBookmark,
 }: HomeScreenProps) {
-  const [roomCodeInput, setRoomCodeInput] = useState(initialRoomCode ?? '');
+  const [roomDigitsInput, setRoomDigitsInput] = useState(() =>
+    extractRoomDigits(initialRoomCode ?? ''),
+  );
   const [copiedSavedCode, setCopiedSavedCode] = useState<string | null>(null);
 
-  const normalizedCode = normalizeRoomCode(roomCodeInput);
-  const canJoin = firebaseConfigured && isValidRoomCode(normalizedCode);
+  const fullRoomCode = buildDuoRoomCode(roomDigitsInput);
+  const canJoin =
+    firebaseConfigured &&
+    roomDigitsInput.length >= 4 &&
+    isValidRoomCode(fullRoomCode);
   const latestSaved = savedHostedRooms[0] ?? null;
 
   const handleJoinSubmit = (event: FormEvent) => {
     event.preventDefault();
     if (!canJoin) return;
-    onJoinRoom(normalizedCode);
+    onJoinRoom(fullRoomCode);
   };
 
   const handleInviteSubmit = (event: FormEvent) => {
@@ -665,22 +675,34 @@ export function HomeScreen({
 
               <form onSubmit={handleJoinSubmit} className="space-y-3">
                 <label htmlFor="room-code-input" className="sr-only">
-                  Código da sala
+                  Número da sala
                 </label>
                 <div className="flex gap-2.5">
-                  <input
-                    id="room-code-input"
-                    type="text"
-                    value={roomCodeInput}
-                    onChange={(e) =>
-                      setRoomCodeInput(normalizeRoomCode(e.target.value))
-                    }
-                    placeholder="DUO-4821"
-                    autoCapitalize="characters"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    className="flex-1 min-w-0 h-11 px-3.5 rounded-xl bg-[#0f1115] border border-white/[0.1] text-sm font-mono tracking-wider text-[#f4f5f8] placeholder:text-[#5c6373] placeholder:tracking-normal focus:outline-none focus:border-[#e2a856]/70 focus:ring-2 focus:ring-[#e2a856]/15 transition-all"
-                  />
+                  <div className="flex-1 min-w-0 h-11 rounded-xl bg-[#0f1115] border border-white/[0.1] focus-within:border-[#e2a856]/70 focus-within:ring-2 focus-within:ring-[#e2a856]/15 transition-all flex items-center overflow-hidden">
+                    <span
+                      id="room-code-prefix"
+                      aria-hidden="true"
+                      className="pl-3.5 pr-1 text-sm font-mono font-semibold tracking-wider text-[#e2a856] select-none shrink-0"
+                    >
+                      {ROOM_PREFIX}-
+                    </span>
+                    <input
+                      id="room-code-input"
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      value={roomDigitsInput}
+                      onChange={(e) =>
+                        setRoomDigitsInput(extractRoomDigits(e.target.value))
+                      }
+                      placeholder="4821"
+                      autoComplete="off"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      aria-label="Número da sala (após DUO-)"
+                      className="flex-1 min-w-0 h-full pr-3.5 bg-transparent text-sm font-mono tracking-wider text-[#f4f5f8] placeholder:text-[#5c6373] placeholder:tracking-normal focus:outline-none"
+                    />
+                  </div>
                   <button
                     id="join-room-btn"
                     type="submit"
