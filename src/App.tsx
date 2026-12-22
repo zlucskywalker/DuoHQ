@@ -52,6 +52,9 @@ export function App() {
   }, []);
 
   const room = useReadingRoom();
+  const [invitedRoomCode, setInvitedRoomCode] = useState<string | null>(
+    initialParams.roomCode,
+  );
   const [hudVisible, setHudVisible] = useState(true);
   const [showSimulatorPanel, setShowSimulatorPanel] = useState(false);
   const [showPickerModal, setShowPickerModal] = useState(false);
@@ -94,11 +97,17 @@ export function App() {
       <HomeScreen
         nickname={room.nickname}
         onNicknameChange={room.setNickname}
-        initialRoomCode={initialParams.roomCode}
+        initialRoomCode={invitedRoomCode}
         initialLocalTabs={initialParams.localTabs}
         errorMessage={room.errorMessage}
         onCreateRoom={room.createRoom}
         onJoinRoom={room.joinRoom}
+        onDismissInvite={() => {
+          setInvitedRoomCode(null);
+          if (typeof window !== 'undefined' && window.location.search) {
+            window.history.replaceState({}, '', window.location.pathname);
+          }
+        }}
       />
     );
   }

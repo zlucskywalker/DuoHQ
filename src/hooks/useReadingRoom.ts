@@ -45,7 +45,7 @@ function loadInitialNickname(): string {
   } catch {
     // ignore storage errors
   }
-  return 'Leitor';
+  return '';
 }
 
 function generatePeerId(): string {
@@ -106,7 +106,12 @@ export function useReadingRoom() {
     const cleaned = value.slice(0, 24);
     setNicknameState(cleaned);
     try {
-      window.localStorage.setItem(NICKNAME_STORAGE_KEY, cleaned.trim() || 'Leitor');
+      const trimmed = cleaned.trim();
+      if (trimmed) {
+        window.localStorage.setItem(NICKNAME_STORAGE_KEY, trimmed);
+      } else {
+        window.localStorage.removeItem(NICKNAME_STORAGE_KEY);
+      }
     } catch {
       // ignore
     }

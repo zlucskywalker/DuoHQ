@@ -7,7 +7,6 @@ import {
   Plus,
   Radio,
   ShieldCheck,
-  Users,
 } from 'lucide-react';
 import type { TransportMode } from '@/types/room';
 import { isValidRoomCode, normalizeRoomCode } from '@/utils/roomCode';
@@ -20,6 +19,7 @@ interface HomeScreenProps {
   errorMessage: string | null;
   onCreateRoom: (mode: TransportMode) => void;
   onJoinRoom: (code: string, mode: TransportMode) => void;
+  onDismissInvite?: () => void;
 }
 
 export function HomeScreen({
@@ -30,6 +30,7 @@ export function HomeScreen({
   errorMessage,
   onCreateRoom,
   onJoinRoom,
+  onDismissInvite,
 }: HomeScreenProps) {
   const [roomCodeInput, setRoomCodeInput] = useState(initialRoomCode ?? '');
   const [localTabsMode, setLocalTabsMode] = useState(initialLocalTabs);
@@ -44,6 +45,99 @@ export function HomeScreen({
     if (!canJoin) return;
     onJoinRoom(normalizedCode, selectedMode);
   };
+
+  const handleInviteSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!initialRoomCode || !nickname.trim()) return;
+    onJoinRoom(initialRoomCode, selectedMode);
+  };
+
+  // Tela dedicada e direta para links de convite (?sala=CODIGO): pede apenas o nome
+  if (initialRoomCode) {
+    return (
+      <div className="min-h-dvh w-full bg-[#0f1115] reader-paper-grain text-[#e8eaef] flex flex-col safe-top safe-bottom safe-x">
+        <header className="w-full max-w-4xl mx-auto px-6 pt-8 pb-4 flex items-center justify-center">
+          <div className="flex items-center gap-3">
+            <div className="h-9 w-9 rounded-lg bg-[#161920] border border-white/[0.08] flex items-center justify-center text-[#e2a856]">
+              <BookOpen className="h-4.5 w-4.5" strokeWidth={1.8} />
+            </div>
+            <span
+              className="text-lg font-medium tracking-[-0.015em] text-[#f4f5f8]"
+              style={{ fontFamily: 'var(--font-display)' }}
+            >
+              Sala de Leitura
+            </span>
+          </div>
+        </header>
+
+        <main className="flex-1 w-full max-w-md mx-auto px-6 py-8 flex flex-col justify-center">
+          <form
+            onSubmit={handleInviteSubmit}
+            className="bg-[#161920] border border-white/[0.08] rounded-2xl p-6 sm:p-7 shadow-[0_24px_60px_-24px_rgba(0,0,0,0.75)] space-y-6"
+          >
+            <div className="text-center space-y-1.5">
+              <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#8f96a6]">
+                Convite para a sala
+              </p>
+              <p className="font-mono text-2xl sm:text-3xl font-semibold tracking-wider text-[#f4f5f8]">
+                {initialRoomCode}
+              </p>
+            </div>
+
+            {errorMessage && (
+              <div className="text-xs text-[#fca5a5] bg-[#ef4444]/10 rounded-lg px-3.5 py-2.5 leading-relaxed">
+                {errorMessage}
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <label
+                htmlFor="nickname-input"
+                className="block text-xs font-medium tracking-wide text-[#a0a7b5]"
+              >
+                Seu nome
+              </label>
+              <input
+                id="nickname-input"
+                type="text"
+                maxLength={24}
+                required
+                autoFocus
+                value={nickname}
+                onChange={(e) => onNicknameChange(e.target.value)}
+                placeholder="Digite seu nome ou apelido..."
+                autoComplete="nickname"
+                className="w-full h-12 px-4 rounded-xl bg-[#0f1115] border border-white/[0.12] text-sm sm:text-base text-[#f4f5f8] placeholder:text-[#5c6373] focus:outline-none focus:border-[#e2a856]/70 focus:ring-2 focus:ring-[#e2a856]/15 transition-all"
+              />
+            </div>
+
+            <button
+              id="join-room-btn"
+              type="submit"
+              disabled={!nickname.trim()}
+              className="w-full h-12 rounded-xl bg-[#e2a856] hover:bg-[#eab66b] active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed text-[#0f1115] font-semibold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-[0_8px_24px_-8px_rgba(226,168,86,0.45)]"
+            >
+              Entrar na Sala
+              <ArrowRight className="h-4.5 w-4.5" strokeWidth={2.2} />
+            </button>
+
+            {onDismissInvite && (
+              <div className="text-center pt-1">
+                <button
+                  id="dismiss-invite-btn"
+                  type="button"
+                  onClick={onDismissInvite}
+                  className="text-xs text-[#8f96a6] hover:text-[#e8eaef] transition-colors cursor-pointer"
+                >
+                  Voltar para a tela inicial
+                </button>
+              </div>
+            )}
+          </form>
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-dvh w-full bg-[#0f1115] reader-paper-grain text-[#e8eaef] flex flex-col safe-top safe-bottom safe-x">
@@ -127,19 +221,6 @@ export function HomeScreen({
           {/* Coluna de ação */}
           <section className="md:col-span-6 w-full">
             <div className="bg-[#161920] border border-white/[0.08] rounded-2xl p-6 sm:p-7 shadow-[0_24px_60px_-24px_rgba(0,0,0,0.75)] space-y-6">
-              {initialRoomCode && (
-                <div className="flex items-center gap-2.5 text-xs text-[#e2a856] bg-[#e2a856]/10 rounded-lg px-3.5 py-2.5">
-                  <Users className="h-4 w-4 shrink-0" />
-                  <span>
-                    Convite detectado para a sala{' '}
-                    <strong className="font-mono font-semibold">
-                      {initialRoomCode}
-                    </strong>
-                    . Escolha seu apelido e entre.
-                  </span>
-                </div>
-              )}
-
               {errorMessage && (
                 <div className="text-xs text-[#fca5a5] bg-[#ef4444]/10 rounded-lg px-3.5 py-2.5 leading-relaxed">
                   {errorMessage}
