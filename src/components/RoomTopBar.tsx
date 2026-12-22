@@ -6,9 +6,9 @@ import {
   FileUp,
   Grid2x2,
   Lock,
+  MessageSquare,
   Minus,
   Plus,
-  Radio,
   Sun,
   Users,
 } from 'lucide-react';
@@ -17,27 +17,26 @@ import type {
   Participant,
   ReadingMode,
   RoomRole,
-  TransportMode,
 } from '@/types/room';
 
 interface RoomTopBarProps {
   visible: boolean;
   roomCode: string;
   role: RoomRole;
-  transportMode: TransportMode;
   connectionStatus: ConnectionStatus;
   participants: Participant[];
   readingMode: ReadingMode;
   hasDocument: boolean;
   documentName?: string;
   wakeLockActive: boolean;
-  showSimulatorPanel: boolean;
   zoomScale: number;
+  isChatOpen: boolean;
+  unreadChatCount: number;
   onLeave: () => void;
   onCopyInvite: () => Promise<boolean>;
   onModeChange: (mode: ReadingMode) => void;
   onOpenDocumentPicker: () => void;
-  onToggleSimulator: () => void;
+  onToggleChat: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
   onZoomReset: () => void;
@@ -63,20 +62,20 @@ export function RoomTopBar({
   visible,
   roomCode,
   role,
-  transportMode,
   connectionStatus,
   participants,
   readingMode,
   hasDocument,
   documentName,
   wakeLockActive,
-  showSimulatorPanel,
   zoomScale,
+  isChatOpen,
+  unreadChatCount,
   onLeave,
   onCopyInvite,
   onModeChange,
   onOpenDocumentPicker,
-  onToggleSimulator,
+  onToggleChat,
   onZoomIn,
   onZoomOut,
   onZoomReset,
@@ -171,7 +170,7 @@ export function RoomTopBar({
           </div>
         )}
 
-        {/* Direita: Zoom local (+/-), Arquivo/Drive (Host), Simular 2º leitor (Host), Participantes */}
+        {/* Direita: Zoom local (+/-), Arquivo/Drive (Host), Chat, Participantes */}
         <div className="flex items-center gap-1.5 shrink-0 relative">
           {hasDocument && readingMode === 'page' && (
             <div
@@ -215,36 +214,41 @@ export function RoomTopBar({
           )}
 
           {role === 'host' && (
-            <>
-              <button
-                id="open-file-topbar-btn"
-                type="button"
-                onClick={onOpenDocumentPicker}
-                title="Abrir arquivo local ou link do Google Drive"
-                className="h-9 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-xs font-medium text-[#e8eaef] flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <FileUp className="h-4 w-4 text-[#e2a856]" />
-                <span className="hidden md:inline">Arquivo</span>
-              </button>
-
-              {hasDocument && (
-                <button
-                  id="toggle-simulator-btn"
-                  type="button"
-                  onClick={onToggleSimulator}
-                  title="Simular 2º leitor (teste local)"
-                  className={`h-9 px-2.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
-                    showSimulatorPanel
-                      ? 'bg-[#e2a856]/20 text-[#e2a856]'
-                      : 'bg-white/[0.05] hover:bg-white/[0.1] text-[#a0a7b5] hover:text-[#e8eaef]'
-                  }`}
-                >
-                  <Radio className="h-3.5 w-3.5" />
-                  <span className="hidden md:inline">Teste</span>
-                </button>
-              )}
-            </>
+            <button
+              id="open-file-topbar-btn"
+              type="button"
+              onClick={onOpenDocumentPicker}
+              title="Abrir arquivo local ou link do Google Drive"
+              className="h-9 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-xs font-medium text-[#e8eaef] flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <FileUp className="h-4 w-4 text-[#e2a856]" />
+              <span className="hidden md:inline">Arquivo</span>
+            </button>
           )}
+
+          <button
+            id="toggle-chat-btn"
+            type="button"
+            onClick={onToggleChat}
+            title="Chat da sala"
+            aria-label="Abrir chat da sala"
+            className={`relative h-9 px-2.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+              isChatOpen
+                ? 'bg-[#e2a856]/20 text-[#e2a856]'
+                : 'bg-white/[0.05] hover:bg-white/[0.1] text-[#e8eaef]'
+            }`}
+          >
+            <MessageSquare className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">Chat</span>
+            {!isChatOpen && unreadChatCount > 0 && (
+              <span
+                id="chat-unread-badge"
+                className="ml-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#e2a856] text-[#0f1115] font-mono text-[10px] font-bold flex items-center justify-center leading-none"
+              >
+                {unreadChatCount > 9 ? '9+' : unreadChatCount}
+              </span>
+            )}
+          </button>
 
           <button
             id="participants-toggle-btn"
@@ -263,14 +267,13 @@ export function RoomTopBar({
               <div className="flex items-center justify-between text-[11px] text-[#8f96a6]">
                 <span>{STATUS_LABEL[connectionStatus]}</span>
                 <span className="inline-flex items-center gap-1">
-                  {wakeLockActive && (
+                  {wakeLockActive ? (
                     <>
                       <Sun className="h-3 w-3 text-[#e2a856]" />
                       Tela ativa
                     </>
-                  )}
-                  {!wakeLockActive && (
-                    <span>{transportMode === 'local-tabs' ? 'Abas locais' : 'WebRTC P2P'}</span>
+                  ) : (
+                    <span>WebRTC P2P</span>
                   )}
                 </span>
               </div>
@@ -290,7 +293,7 @@ export function RoomTopBar({
                         </span>
                       )}
                       <span className="text-[10px] font-mono text-[#8f96a6]">
-                        {p.isHost ? 'HOST' : p.isSimulated ? 'SIM' : 'LEITOR'}
+                        {p.isHost ? 'HOST' : 'LEITOR'}
                       </span>
                     </div>
                   </div>

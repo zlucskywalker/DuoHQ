@@ -1,6 +1,7 @@
 import Peer, { type DataConnection } from 'peerjs';
 import type {
   ActiveDocumentMeta,
+  ChatMessage,
   ConnectionStatus,
   DriveDocumentPayload,
   P2PMessage,
@@ -9,7 +10,6 @@ import type {
   RoomRole,
   SharedRoomState,
   TransferProgress,
-  TransportMode,
   VoteDirection,
 } from '@/types/room';
 import { roomCodeToHostPeerId } from '@/utils/roomCode';
@@ -24,9 +24,13 @@ export const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
 const HIGH_WATER_MARK = 512 * 1024; // 512 KB backpressure limit
 const HEARTBEAT_INTERVAL_MS = 5000;
 const HEARTBEAT_TIMEOUT_MS = 15000;
+const MAX_HOST_ID_RETRIES = 4;
+const MAX_CHAT_LENGTH = 500;
 
 export interface TransportCallbacks {
   onStatusChange: (status: ConnectionStatus, errorMessage?: string) => void;
+  onHostUnavailable?: () => void;
+  onHostIdInUse?: () => void;
   onPeerJoin?: (peerId: string, nickname: string) => void;
   onPeerLeave?: (peerId: string) => void;
   onStateSync?: (state: SharedRoomState) => void;
@@ -42,12 +46,13 @@ export interface TransportCallbacks {
     docId: string,
     status: ParticipantDocumentStatus,
   ) => void;
+  onRemoteChatSend?: (peerId: string, nickname: string, text: string) => void;
+  onChatMessage?: (message: ChatMessage) => void;
   onTransferProgress?: (progress: TransferProgress | null) => void;
 }
 
 export interface RoomTransport {
   readonly localPeerId: string;
-  readonly mode: TransportMode;
   start: () => void;
   destroy: () => void;
   reconnect: () => void;
@@ -59,6 +64,8 @@ export interface RoomTransport {
   requestFile: (docId: string) => void;
   sendDriveDocument: (payload: DriveDocumentPayload, targetPeerId?: string) => void;
   sendDocumentStatus: (docId: string, status: ParticipantDocumentStatus) => void;
+  sendChatText: (text: string) => void;
+  broadcastChatMessage: (message: ChatMessage) => void;
   sendDocumentBuffer: (
     doc: ActiveDocumentMeta,
     buffer: ArrayBuffer,
@@ -136,13 +143,11 @@ export interface CreateTransportOptions {
   role: RoomRole;
   nickname: string;
   localPeerId: string;
-  mode: TransportMode;
   callbacks: TransportCallbacks;
 }
 
 export class PeerJsRoomTransport implements RoomTransport {
   readonly localPeerId: string;
-  readonly mode: TransportMode = 'webrtc';
 
   private readonly roomCode: string;
   private readonly role: RoomRole;
@@ -155,7 +160,9 @@ export class PeerJsRoomTransport implements RoomTransport {
   private incomingFiles = new Map<string, IncomingFileAssembly>();
   private heartbeatTimer: number | null = null;
   private reconnectTimer: number | null = null;
+  private hostIdRetryTimer: number | null = null;
   private reconnectAttempt = 0;
+  private hostIdRetryCount = 0;
   private destroyed = false;
 
   constructor(options: CreateTransportOptions) {
@@ -168,7 +175,9 @@ export class PeerJsRoomTransport implements RoomTransport {
 
   start(): void {
     if (this.destroyed) return;
-    this.callbacks.onStatusChange('connecting');
+    if (this.hostIdRetryCount === 0) {
+      this.callbacks.onStatusChange('connecting');
+    }
 
     const peerId =
       this.role === 'host'
@@ -185,8 +194,9 @@ export class PeerJsRoomTransport implements RoomTransport {
     this.peer = peer;
 
     peer.on('open', () => {
-      if (this.destroyed) return;
+      if (this.destroyed || this.peer !== peer) return;
       this.reconnectAttempt = 0;
+      this.hostIdRetryCount = 0;
       if (this.role === 'host') {
         this.callbacks.onStatusChange('connected');
         this.startHostHeartbeat();
@@ -204,22 +214,48 @@ export class PeerJsRoomTransport implements RoomTransport {
     });
 
     peer.on('disconnected', () => {
-      if (this.destroyed) return;
+      if (this.destroyed || this.peer !== peer) return;
       this.callbacks.onStatusChange('reconnecting');
       this.scheduleReconnect();
     });
 
     peer.on('error', (err) => {
-      if (this.destroyed) return;
+      if (this.destroyed || this.peer !== peer) return;
       const errType = (err as { type?: string }).type ?? '';
       if (errType === 'unavailable-id' && this.role === 'host') {
+        if (this.hostIdRetryCount < MAX_HOST_ID_RETRIES) {
+          this.hostIdRetryCount += 1;
+          const retryDelay = 1000 + this.hostIdRetryCount * 1000;
+          try {
+            peer.destroy();
+          } catch {
+            // ignore
+          }
+          if (this.peer === peer) {
+            this.peer = null;
+          }
+          this.callbacks.onStatusChange(
+            'reconnecting',
+            'Reabrindo sala como Host...',
+          );
+          if (this.hostIdRetryTimer !== null) {
+            window.clearTimeout(this.hostIdRetryTimer);
+          }
+          this.hostIdRetryTimer = window.setTimeout(() => {
+            this.hostIdRetryTimer = null;
+            this.start();
+          }, retryDelay);
+          return;
+        }
+        this.callbacks.onHostIdInUse?.();
         this.callbacks.onStatusChange(
           'error',
-          `O código ${this.roomCode} já está em uso por outro Host. Crie uma nova sala ou entre como convidado.`,
+          `Esta sala (${this.roomCode}) já está ativa em outra aba ou dispositivo.`,
         );
         return;
       }
       if (errType === 'peer-unavailable' && this.role === 'guest') {
+        this.callbacks.onHostUnavailable?.();
         this.callbacks.onStatusChange(
           'reconnecting',
           'Aguardando o Host da sala ficar disponível...',
@@ -472,6 +508,23 @@ export class PeerJsRoomTransport implements RoomTransport {
         );
         break;
       }
+      case 'chat-send': {
+        if (this.role !== 'host') break;
+        const cleaned = typeof msg.text === 'string' ? msg.text.trim().slice(0, MAX_CHAT_LENGTH) : '';
+        if (!cleaned) break;
+        this.callbacks.onRemoteChatSend?.(
+          resolvedGuestId ?? msg.peerId,
+          typeof msg.nickname === 'string' ? msg.nickname : 'Leitor',
+          cleaned,
+        );
+        break;
+      }
+      case 'chat-message': {
+        if (this.role !== 'guest') break;
+        if (!msg.message || typeof msg.message.text !== 'string') break;
+        this.callbacks.onChatMessage?.(msg.message);
+        break;
+      }
       default:
         break;
     }
@@ -538,6 +591,7 @@ export class PeerJsRoomTransport implements RoomTransport {
 
   reconnect(): void {
     if (this.destroyed) return;
+    if (this.hostIdRetryTimer !== null) return;
     if (!this.peer || this.peer.destroyed) {
       this.start();
       return;
@@ -630,6 +684,25 @@ export class PeerJsRoomTransport implements RoomTransport {
     });
   }
 
+  sendChatText(text: string): void {
+    if (this.role !== 'guest' || this.destroyed) return;
+    const cleaned = text.trim().slice(0, MAX_CHAT_LENGTH);
+    if (!cleaned) return;
+    this.sendMessage(this.hostConnection, {
+      type: 'chat-send',
+      peerId: this.localPeerId,
+      nickname: this.nickname,
+      text: cleaned,
+    });
+  }
+
+  broadcastChatMessage(message: ChatMessage): void {
+    if (this.role !== 'host' || this.destroyed) return;
+    for (const conn of this.guestConnections.values()) {
+      this.sendMessage(conn, { type: 'chat-message', message });
+    }
+  }
+
   async sendDocumentBuffer(
     doc: ActiveDocumentMeta,
     buffer: ArrayBuffer,
@@ -715,6 +788,10 @@ export class PeerJsRoomTransport implements RoomTransport {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    if (this.hostIdRetryTimer !== null) {
+      window.clearTimeout(this.hostIdRetryTimer);
+      this.hostIdRetryTimer = null;
+    }
     if (this.hostConnection) {
       try {
         this.hostConnection.close();
@@ -744,375 +821,6 @@ export class PeerJsRoomTransport implements RoomTransport {
   }
 }
 
-interface LocalChannelEnvelope {
-  from: string;
-  to?: string;
-  kind: 'protocol' | 'leave';
-  payload?: P2PMessage;
-}
-
-/**
- * Transporte local em BroadcastChannel para testar duas abas do mesmo navegador
- * sem depender de internet ou servidor de sinalização PeerJS.
- */
-export class BroadcastChannelRoomTransport implements RoomTransport {
-  readonly localPeerId: string;
-  readonly mode: TransportMode = 'local-tabs';
-
-  private readonly channelName: string;
-  private readonly role: RoomRole;
-  private readonly nickname: string;
-  private readonly callbacks: TransportCallbacks;
-  private channel: BroadcastChannel | null = null;
-  private knownGuests = new Set<string>();
-  private incomingFiles = new Map<string, IncomingFileAssembly>();
-  private destroyed = false;
-
-  constructor(options: CreateTransportOptions) {
-    this.channelName = `sala-de-leitura:${roomCodeToHostPeerId(options.roomCode)}`;
-    this.role = options.role;
-    this.nickname = options.nickname;
-    this.localPeerId = options.localPeerId;
-    this.callbacks = options.callbacks;
-  }
-
-  start(): void {
-    if (this.destroyed) return;
-    if (typeof BroadcastChannel === 'undefined') {
-      this.callbacks.onStatusChange(
-        'error',
-        'BroadcastChannel não é suportado neste navegador.',
-      );
-      return;
-    }
-
-    const channel = new BroadcastChannel(this.channelName);
-    this.channel = channel;
-
-    channel.onmessage = (event: MessageEvent<LocalChannelEnvelope>) => {
-      const envelope = event.data;
-      if (!envelope || envelope.from === this.localPeerId) return;
-      if (envelope.to && envelope.to !== this.localPeerId) return;
-
-      if (envelope.kind === 'leave') {
-        if (this.role === 'host' && this.knownGuests.delete(envelope.from)) {
-          this.callbacks.onPeerLeave?.(envelope.from);
-        }
-        return;
-      }
-
-      if (envelope.payload) {
-        this.handleProtocolMessage(envelope.payload, envelope.from);
-      }
-    };
-
-    window.addEventListener('beforeunload', this.handleBeforeUnload);
-
-    if (this.role === 'host') {
-      this.callbacks.onStatusChange('connected');
-    } else {
-      this.callbacks.onStatusChange('connecting');
-      this.post({
-        type: 'hello',
-        peerId: this.localPeerId,
-        nickname: this.nickname,
-      });
-      // Marca conectado mesmo esperando state-sync logo em seguida
-      window.setTimeout(() => {
-        if (!this.destroyed) {
-          this.callbacks.onStatusChange('connected');
-        }
-      }, 150);
-    }
-  }
-
-  private handleBeforeUnload = () => {
-    try {
-      this.channel?.postMessage({
-        from: this.localPeerId,
-        kind: 'leave',
-      } satisfies LocalChannelEnvelope);
-    } catch {
-      // ignore
-    }
-  };
-
-  private post(payload: P2PMessage, to?: string): void {
-    if (!this.channel || this.destroyed) return;
-    this.channel.postMessage({
-      from: this.localPeerId,
-      to,
-      kind: 'protocol',
-      payload,
-    } satisfies LocalChannelEnvelope);
-  }
-
-  private handleProtocolMessage(msg: P2PMessage, fromPeerId: string): void {
-    switch (msg.type) {
-      case 'hello':
-        if (this.role === 'host') {
-          this.knownGuests.add(msg.peerId);
-          this.callbacks.onPeerJoin?.(msg.peerId, msg.nickname);
-        }
-        break;
-      case 'state-sync':
-        if (this.role === 'guest') {
-          this.callbacks.onStatusChange('connected');
-          this.callbacks.onStateSync?.(msg.state);
-        }
-        break;
-      case 'toggle-vote':
-        if (this.role === 'host') {
-          this.callbacks.onRemoteVote?.(fromPeerId, msg.direction);
-        }
-        break;
-      case 'clear-vote':
-        if (this.role === 'host') {
-          this.callbacks.onRemoteClearVote?.(fromPeerId);
-        }
-        break;
-      case 'set-mode':
-        if (this.role === 'host') {
-          this.callbacks.onRemoteModeChange?.(fromPeerId, msg.mode);
-        }
-        break;
-      case 'jump-to-page':
-        if (this.role === 'host') {
-          this.callbacks.onRemoteJumpToPage?.(fromPeerId, msg.page);
-        }
-        break;
-      case 'request-file':
-        if (this.role === 'host') {
-          this.callbacks.onRequestFile?.(fromPeerId, msg.docId);
-        }
-        break;
-      case 'file-meta': {
-        if (this.role !== 'guest') break;
-        this.incomingFiles.set(msg.doc.id, {
-          doc: msg.doc,
-          totalChunks: msg.totalChunks,
-          chunkSize: msg.chunkSize,
-          chunks: new Array(msg.totalChunks).fill(null),
-          receivedChunks: 0,
-          receivedBytes: 0,
-        });
-        this.callbacks.onTransferProgress?.({
-          active: true,
-          direction: 'receiving',
-          fileName: msg.doc.name,
-          transferredBytes: 0,
-          totalBytes: msg.doc.sizeBytes,
-          percent: 0,
-        });
-        break;
-      }
-      case 'file-chunk': {
-        if (this.role !== 'guest') break;
-        const assembly = this.incomingFiles.get(msg.docId);
-        if (!assembly) break;
-        const bytes = toUint8Array(msg.data);
-        if (!assembly.chunks[msg.index]) {
-          assembly.receivedChunks += 1;
-          assembly.receivedBytes += bytes.byteLength;
-        }
-        assembly.chunks[msg.index] = bytes;
-        const total = Math.max(assembly.doc.sizeBytes, assembly.receivedBytes, 1);
-        this.callbacks.onTransferProgress?.({
-          active: true,
-          direction: 'receiving',
-          fileName: assembly.doc.name,
-          transferredBytes: assembly.receivedBytes,
-          totalBytes: assembly.doc.sizeBytes,
-          percent: Math.min(99, Math.round((assembly.receivedBytes / total) * 100)),
-        });
-        break;
-      }
-      case 'file-complete': {
-        if (this.role !== 'guest') break;
-        const assembly = this.incomingFiles.get(msg.docId);
-        if (!assembly) break;
-        this.incomingFiles.delete(msg.docId);
-        const fullBuffer = assembleChunks(assembly);
-        this.callbacks.onFileReceived?.(assembly.doc, fullBuffer);
-        this.callbacks.onTransferProgress?.(null);
-        break;
-      }
-      case 'DOCUMENT_FROM_DRIVE': {
-        if (this.role !== 'guest') break;
-        this.callbacks.onDriveDocument?.({
-          docId: msg.docId,
-          fileId: msg.fileId,
-          fileName: msg.fileName,
-          mimeType: msg.mimeType,
-          size: msg.size,
-          totalPages: msg.totalPages,
-          currentPage: msg.currentPage,
-        });
-        break;
-      }
-      case 'document-status': {
-        if (this.role !== 'host') break;
-        this.callbacks.onRemoteDocumentStatus?.(
-          fromPeerId,
-          msg.docId,
-          msg.status,
-        );
-        break;
-      }
-      default:
-        break;
-    }
-  }
-
-  reconnect(): void {
-    if (this.destroyed || this.role !== 'guest') return;
-    this.post({
-      type: 'hello',
-      peerId: this.localPeerId,
-      nickname: this.nickname,
-    });
-  }
-
-  broadcastState(state: SharedRoomState): void {
-    if (this.role !== 'host') return;
-    this.post({ type: 'state-sync', state });
-  }
-
-  sendVote(direction: VoteDirection): void {
-    if (this.role !== 'guest') return;
-    this.post({
-      type: 'toggle-vote',
-      peerId: this.localPeerId,
-      direction,
-    });
-  }
-
-  sendClearVote(): void {
-    if (this.role !== 'guest') return;
-    this.post({
-      type: 'clear-vote',
-      peerId: this.localPeerId,
-    });
-  }
-
-  sendModeChange(mode: ReadingMode): void {
-    if (this.role !== 'guest') return;
-    this.post({
-      type: 'set-mode',
-      peerId: this.localPeerId,
-      mode,
-    });
-  }
-
-  sendJumpToPage(page: number): void {
-    if (this.role !== 'guest') return;
-    this.post({
-      type: 'jump-to-page',
-      peerId: this.localPeerId,
-      page,
-    });
-  }
-
-  requestFile(docId: string): void {
-    if (this.role !== 'guest') return;
-    this.post({
-      type: 'request-file',
-      peerId: this.localPeerId,
-      docId,
-    });
-  }
-
-  sendDriveDocument(payload: DriveDocumentPayload, targetPeerId?: string): void {
-    if (this.role !== 'host' || this.destroyed) return;
-    this.post(
-      {
-        type: 'DOCUMENT_FROM_DRIVE',
-        ...payload,
-      },
-      targetPeerId,
-    );
-  }
-
-  sendDocumentStatus(docId: string, status: ParticipantDocumentStatus): void {
-    if (this.role !== 'guest') return;
-    this.post({
-      type: 'document-status',
-      peerId: this.localPeerId,
-      docId,
-      status,
-    });
-  }
-
-  async sendDocumentBuffer(
-    doc: ActiveDocumentMeta,
-    buffer: ArrayBuffer,
-    targetPeerId?: string,
-  ): Promise<void> {
-    if (this.role !== 'host' || this.destroyed) return;
-    const totalBytes = buffer.byteLength;
-    const totalChunks = Math.max(1, Math.ceil(totalBytes / CHUNK_SIZE));
-    const bytesView = new Uint8Array(buffer);
-
-    this.post(
-      {
-        type: 'file-meta',
-        doc,
-        totalChunks,
-        chunkSize: CHUNK_SIZE,
-      },
-      targetPeerId,
-    );
-
-    for (let index = 0; index < totalChunks; index++) {
-      if (this.destroyed) return;
-      const start = index * CHUNK_SIZE;
-      const end = Math.min(start + CHUNK_SIZE, totalBytes);
-      const slice = bytesView.slice(start, end);
-      this.post(
-        {
-          type: 'file-chunk',
-          docId: doc.id,
-          index,
-          data: slice.buffer,
-        },
-        targetPeerId,
-      );
-      if (index % 8 === 0 || index === totalChunks - 1) {
-        this.callbacks.onTransferProgress?.({
-          active: true,
-          direction: 'sending',
-          fileName: doc.name,
-          transferredBytes: end,
-          totalBytes,
-          percent: totalBytes > 0 ? Math.min(100, Math.round((end / totalBytes) * 100)) : 100,
-          peerLabel: 'abas locais',
-        });
-        await yieldMacrotask();
-      }
-    }
-
-    this.post({ type: 'file-complete', docId: doc.id }, targetPeerId);
-    window.setTimeout(() => {
-      this.callbacks.onTransferProgress?.(null);
-    }, 300);
-  }
-
-  destroy(): void {
-    this.destroyed = true;
-    window.removeEventListener('beforeunload', this.handleBeforeUnload);
-    this.handleBeforeUnload();
-    if (this.channel) {
-      this.channel.close();
-      this.channel = null;
-    }
-    this.knownGuests.clear();
-    this.incomingFiles.clear();
-  }
-}
-
 export function createRoomTransport(options: CreateTransportOptions): RoomTransport {
-  if (options.mode === 'local-tabs') {
-    return new BroadcastChannelRoomTransport(options);
-  }
   return new PeerJsRoomTransport(options);
 }

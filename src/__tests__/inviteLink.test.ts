@@ -8,48 +8,45 @@ import {
 } from '@/utils/roomCode';
 
 describe('roomCode and inviteLink', () => {
-  it('generates LEITURA-XXXX codes and normalizes/validates input', () => {
+  it('generates DUO-XXXX codes and normalizes/validates input', () => {
     const code = generateRoomCode();
-    expect(code).toMatch(/^LEITURA-\d{4}$/);
+    expect(code).toMatch(/^DUO-\d{4}$/);
     expect(isValidRoomCode(code)).toBe(true);
-    expect(normalizeRoomCode('  leitura 4821! ')).toBe('LEITURA-4821');
+    expect(normalizeRoomCode('  duo 4821! ')).toBe('DUO-4821');
+    expect(normalizeRoomCode('Duo-4821')).toBe('DUO-4821');
     expect(isValidRoomCode('AB')).toBe(false);
-    expect(roomCodeToHostPeerId('LEITURA-4821')).toBe(
-      'sala-de-leitura-v1-leitura-4821',
+    expect(roomCodeToHostPeerId('DUO-4821')).toBe(
+      'sala-de-leitura-v1-duo-4821',
     );
   });
 
   it('prefers VITE_PUBLIC_URL and handles trailing slashes cleanly', () => {
-    const url = buildInviteUrl('LEITURA-4821', {
+    const url = buildInviteUrl('DUO-4821', {
       publicUrl: 'https://zlucskywalker.github.io/DuoHQ///',
       currentOrigin: 'https://localhost',
       currentPathname: '/',
     });
-    expect(url).toBe('https://zlucskywalker.github.io/DuoHQ/?sala=LEITURA-4821');
+    expect(url).toBe('https://zlucskywalker.github.io/DuoHQ/?sala=DUO-4821');
   });
 
   it('falls back to current origin + pathname when publicUrl is empty', () => {
-    const url = buildInviteUrl('LEITURA-9001', {
+    const url = buildInviteUrl('DUO-9001', {
       publicUrl: '',
       currentOrigin: 'http://localhost:5173',
       currentPathname: '/index.html',
-      localTabs: true,
     });
-    expect(url).toBe('http://localhost:5173/?sala=LEITURA-9001&modo=local');
+    expect(url).toBe('http://localhost:5173/?sala=DUO-9001');
   });
 
-  it('parses ?sala= and ?modo=local from query string', () => {
-    expect(parseRoomParamsFromSearch('?sala=leitura-4821')).toEqual({
-      roomCode: 'LEITURA-4821',
-      localTabs: false,
+  it('parses ?sala= from query string and rejects short codes', () => {
+    expect(parseRoomParamsFromSearch('?sala=duo-4821')).toEqual({
+      roomCode: 'DUO-4821',
     });
-    expect(parseRoomParamsFromSearch('?sala=LEITURA-4821&modo=local')).toEqual({
-      roomCode: 'LEITURA-4821',
-      localTabs: true,
+    expect(parseRoomParamsFromSearch('?sala=Duo-7742')).toEqual({
+      roomCode: 'DUO-7742',
     });
     expect(parseRoomParamsFromSearch('?sala=x')).toEqual({
       roomCode: null,
-      localTabs: false,
     });
   });
 });

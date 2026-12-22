@@ -2,58 +2,109 @@ import { useState, type FormEvent } from 'react';
 import {
   ArrowRight,
   BookOpen,
+  Check,
+  Copy,
   Layers,
   Maximize2,
   Plus,
-  Radio,
   ShieldCheck,
+  X,
 } from 'lucide-react';
-import type { TransportMode } from '@/types/room';
+import { buildInviteUrl } from '@/utils/inviteLink';
+import type { SavedHostedRoom } from '@/utils/hostedRooms';
 import { isValidRoomCode, normalizeRoomCode } from '@/utils/roomCode';
 
 interface HomeScreenProps {
   nickname: string;
   onNicknameChange: (value: string) => void;
   initialRoomCode: string | null;
-  initialLocalTabs: boolean;
   errorMessage: string | null;
-  onCreateRoom: (mode: TransportMode) => void;
-  onJoinRoom: (code: string, mode: TransportMode) => void;
+  savedHostedRooms: SavedHostedRoom[];
+  onCreateRoom: () => void;
+  onReopenHostRoom: (code: string) => void;
+  onJoinRoom: (code: string) => void;
+  onForgetHostedRoom: (code: string) => void;
   onDismissInvite?: () => void;
+}
+
+async function copyInvite(roomCode: string): Promise<boolean> {
+  const url = buildInviteUrl(roomCode);
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(url);
+      return true;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = url;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 export function HomeScreen({
   nickname,
   onNicknameChange,
   initialRoomCode,
-  initialLocalTabs,
   errorMessage,
+  savedHostedRooms,
   onCreateRoom,
+  onReopenHostRoom,
   onJoinRoom,
+  onForgetHostedRoom,
   onDismissInvite,
 }: HomeScreenProps) {
   const [roomCodeInput, setRoomCodeInput] = useState(initialRoomCode ?? '');
-  const [localTabsMode, setLocalTabsMode] = useState(initialLocalTabs);
-  const [showTestOptions, setShowTestOptions] = useState(initialLocalTabs);
+  const [copiedSavedCode, setCopiedSavedCode] = useState<string | null>(null);
 
-  const selectedMode: TransportMode = localTabsMode ? 'local-tabs' : 'webrtc';
   const normalizedCode = normalizeRoomCode(roomCodeInput);
   const canJoin = isValidRoomCode(normalizedCode);
+  const latestSaved = savedHostedRooms[0] ?? null;
 
   const handleJoinSubmit = (event: FormEvent) => {
     event.preventDefault();
     if (!canJoin) return;
-    onJoinRoom(normalizedCode, selectedMode);
+    onJoinRoom(normalizedCode);
   };
 
   const handleInviteSubmit = (event: FormEvent) => {
     event.preventDefault();
     if (!initialRoomCode || !nickname.trim()) return;
-    onJoinRoom(initialRoomCode, selectedMode);
+    onJoinRoom(initialRoomCode);
   };
 
-  // Tela dedicada e direta para links de convite (?sala=CODIGO): pede apenas o nome
+  const handleReopenSavedInvite = (event: FormEvent) => {
+    event.preventDefault();
+    if (!initialRoomCode) return;
+    onReopenHostRoom(initialRoomCode);
+  };
+
+  const handleCopySavedLink = async (code: string) => {
+    const ok = await copyInvite(code);
+    if (ok) {
+      setCopiedSavedCode(code);
+      window.setTimeout(() => {
+        setCopiedSavedCode((prev) => (prev === code ? null : prev));
+      }, 1800);
+    }
+  };
+
+  // Tela dedicada para links de convite (?sala=CODIGO) ou retorno do Host à própria sala salva
   if (initialRoomCode) {
+    const savedRoom =
+      savedHostedRooms.find((room) => room.roomCode === initialRoomCode) ?? null;
+
     return (
       <div className="min-h-dvh w-full bg-[#0f1115] reader-paper-grain text-[#e8eaef] flex flex-col safe-top safe-bottom safe-x">
         <header className="w-full max-w-4xl mx-auto px-6 pt-8 pb-4 flex items-center justify-center">
@@ -71,69 +122,145 @@ export function HomeScreen({
         </header>
 
         <main className="flex-1 w-full max-w-md mx-auto px-6 py-8 flex flex-col justify-center">
-          <form
-            onSubmit={handleInviteSubmit}
-            className="bg-[#161920] border border-white/[0.08] rounded-2xl p-6 sm:p-7 shadow-[0_24px_60px_-24px_rgba(0,0,0,0.75)] space-y-6"
-          >
-            <div className="text-center space-y-1.5">
-              <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#8f96a6]">
-                Convite para a sala
-              </p>
-              <p className="font-mono text-2xl sm:text-3xl font-semibold tracking-wider text-[#f4f5f8]">
-                {initialRoomCode}
-              </p>
-            </div>
-
-            {errorMessage && (
-              <div className="text-xs text-[#fca5a5] bg-[#ef4444]/10 rounded-lg px-3.5 py-2.5 leading-relaxed">
-                {errorMessage}
-              </div>
-            )}
-
-            <div className="space-y-2">
-              <label
-                htmlFor="nickname-input"
-                className="block text-xs font-medium tracking-wide text-[#a0a7b5]"
-              >
-                Seu nome
-              </label>
-              <input
-                id="nickname-input"
-                type="text"
-                maxLength={24}
-                required
-                autoFocus
-                value={nickname}
-                onChange={(e) => onNicknameChange(e.target.value)}
-                placeholder="Digite seu nome ou apelido..."
-                autoComplete="nickname"
-                className="w-full h-12 px-4 rounded-xl bg-[#0f1115] border border-white/[0.12] text-sm sm:text-base text-[#f4f5f8] placeholder:text-[#5c6373] focus:outline-none focus:border-[#e2a856]/70 focus:ring-2 focus:ring-[#e2a856]/15 transition-all"
-              />
-            </div>
-
-            <button
-              id="join-room-btn"
-              type="submit"
-              disabled={!nickname.trim()}
-              className="w-full h-12 rounded-xl bg-[#e2a856] hover:bg-[#eab66b] active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed text-[#0f1115] font-semibold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-[0_8px_24px_-8px_rgba(226,168,86,0.45)]"
+          {savedRoom ? (
+            <form
+              onSubmit={handleReopenSavedInvite}
+              className="bg-[#161920] border border-white/[0.08] rounded-2xl p-6 sm:p-7 shadow-[0_24px_60px_-24px_rgba(0,0,0,0.75)] space-y-6"
             >
-              Entrar na Sala
-              <ArrowRight className="h-4.5 w-4.5" strokeWidth={2.2} />
-            </button>
-
-            {onDismissInvite && (
-              <div className="text-center pt-1">
-                <button
-                  id="dismiss-invite-btn"
-                  type="button"
-                  onClick={onDismissInvite}
-                  className="text-xs text-[#8f96a6] hover:text-[#e8eaef] transition-colors cursor-pointer"
-                >
-                  Voltar para a tela inicial
-                </button>
+              <div className="text-center space-y-1.5">
+                <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#e2a856]">
+                  Sua sala salva
+                </p>
+                <p className="font-mono text-2xl sm:text-3xl font-semibold tracking-wider text-[#f4f5f8]">
+                  {savedRoom.roomCode}
+                </p>
+                {savedRoom.driveDocument && (
+                  <p className="text-xs text-[#8f96a6] truncate px-2">
+                    {savedRoom.driveDocument.fileName} • Pág. {savedRoom.lastPage}
+                  </p>
+                )}
               </div>
-            )}
-          </form>
+
+              {errorMessage && (
+                <div className="text-xs text-[#fca5a5] bg-[#ef4444]/10 rounded-lg px-3.5 py-2.5 leading-relaxed">
+                  {errorMessage}
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <label
+                  htmlFor="nickname-input"
+                  className="block text-xs font-medium tracking-wide text-[#a0a7b5]"
+                >
+                  Seu nome
+                </label>
+                <input
+                  id="nickname-input"
+                  type="text"
+                  maxLength={24}
+                  value={nickname}
+                  onChange={(e) => onNicknameChange(e.target.value)}
+                  placeholder="Digite seu nome ou apelido..."
+                  autoComplete="nickname"
+                  className="w-full h-12 px-4 rounded-xl bg-[#0f1115] border border-white/[0.12] text-sm sm:text-base text-[#f4f5f8] placeholder:text-[#5c6373] focus:outline-none focus:border-[#e2a856]/70 focus:ring-2 focus:ring-[#e2a856]/15 transition-all"
+                />
+              </div>
+
+              <button
+                id="reopen-host-room-btn"
+                type="submit"
+                className="w-full h-12 rounded-xl bg-[#e2a856] hover:bg-[#eab66b] active:scale-[0.99] text-[#0f1115] font-semibold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-[0_8px_24px_-8px_rgba(226,168,86,0.45)]"
+              >
+                Voltar para a Sala
+                <ArrowRight className="h-4.5 w-4.5" strokeWidth={2.2} />
+              </button>
+
+              <div className="flex flex-col items-center gap-2 pt-1">
+                <button
+                  id="join-as-guest-btn"
+                  type="button"
+                  onClick={() => onJoinRoom(savedRoom.roomCode)}
+                  className="text-xs text-[#a0a7b5] hover:text-[#e2a856] transition-colors cursor-pointer"
+                >
+                  Entrar como convidado
+                </button>
+                {onDismissInvite && (
+                  <button
+                    id="dismiss-invite-btn"
+                    type="button"
+                    onClick={onDismissInvite}
+                    className="text-xs text-[#8f96a6] hover:text-[#e8eaef] transition-colors cursor-pointer"
+                  >
+                    Voltar para a tela inicial
+                  </button>
+                )}
+              </div>
+            </form>
+          ) : (
+            <form
+              onSubmit={handleInviteSubmit}
+              className="bg-[#161920] border border-white/[0.08] rounded-2xl p-6 sm:p-7 shadow-[0_24px_60px_-24px_rgba(0,0,0,0.75)] space-y-6"
+            >
+              <div className="text-center space-y-1.5">
+                <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#8f96a6]">
+                  Convite para a sala
+                </p>
+                <p className="font-mono text-2xl sm:text-3xl font-semibold tracking-wider text-[#f4f5f8]">
+                  {initialRoomCode}
+                </p>
+              </div>
+
+              {errorMessage && (
+                <div className="text-xs text-[#fca5a5] bg-[#ef4444]/10 rounded-lg px-3.5 py-2.5 leading-relaxed">
+                  {errorMessage}
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <label
+                  htmlFor="nickname-input"
+                  className="block text-xs font-medium tracking-wide text-[#a0a7b5]"
+                >
+                  Seu nome
+                </label>
+                <input
+                  id="nickname-input"
+                  type="text"
+                  maxLength={24}
+                  required
+                  autoFocus
+                  value={nickname}
+                  onChange={(e) => onNicknameChange(e.target.value)}
+                  placeholder="Digite seu nome ou apelido..."
+                  autoComplete="nickname"
+                  className="w-full h-12 px-4 rounded-xl bg-[#0f1115] border border-white/[0.12] text-sm sm:text-base text-[#f4f5f8] placeholder:text-[#5c6373] focus:outline-none focus:border-[#e2a856]/70 focus:ring-2 focus:ring-[#e2a856]/15 transition-all"
+                />
+              </div>
+
+              <button
+                id="join-room-btn"
+                type="submit"
+                disabled={!nickname.trim()}
+                className="w-full h-12 rounded-xl bg-[#e2a856] hover:bg-[#eab66b] active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed text-[#0f1115] font-semibold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-[0_8px_24px_-8px_rgba(226,168,86,0.45)]"
+              >
+                Entrar na Sala
+                <ArrowRight className="h-4.5 w-4.5" strokeWidth={2.2} />
+              </button>
+
+              {onDismissInvite && (
+                <div className="text-center pt-1">
+                  <button
+                    id="dismiss-invite-btn"
+                    type="button"
+                    onClick={onDismissInvite}
+                    className="text-xs text-[#8f96a6] hover:text-[#e8eaef] transition-colors cursor-pointer"
+                  >
+                    Voltar para a tela inicial
+                  </button>
+                </div>
+              )}
+            </form>
+          )}
         </main>
       </div>
     );
@@ -146,18 +273,16 @@ export function HomeScreen({
           <div className="h-9 w-9 rounded-lg bg-[#161920] border border-white/[0.08] flex items-center justify-center text-[#e2a856]">
             <BookOpen className="h-4.5 w-4.5" strokeWidth={1.8} />
           </div>
-          <span className="font-mono text-xs tracking-[0.14em] uppercase text-[#8f96a6]">
-            P2P • WebRTC
+          <span
+            className="text-base font-medium tracking-[-0.015em] text-[#f4f5f8]"
+            style={{ fontFamily: 'var(--font-display)' }}
+          >
+            DuoHQ
           </span>
         </div>
-        <button
-          id="toggle-test-options-btn"
-          type="button"
-          onClick={() => setShowTestOptions((prev) => !prev)}
-          className="text-xs text-[#8f96a6] hover:text-[#e8eaef] transition-colors cursor-pointer px-2.5 py-1.5 rounded-md hover:bg-white/[0.04]"
-        >
-          {showTestOptions ? 'Ocultar teste' : 'Opções de teste'}
-        </button>
+        <span className="font-mono text-[11px] tracking-[0.14em] uppercase text-[#6d7485]">
+          Leitura P2P
+        </span>
       </header>
 
       <main className="flex-1 w-full max-w-4xl mx-auto px-6 py-8 md:py-14 flex flex-col justify-center">
@@ -207,11 +332,11 @@ export function HomeScreen({
                 <ShieldCheck className="h-4.5 w-4.5 text-[#e2a856] shrink-0 mt-0.5" strokeWidth={1.75} />
                 <div>
                   <h2 className="text-sm font-medium text-[#e8eaef]">
-                    Envio direto em blocos de 64 KB
+                    Envio direto e Google Drive
                   </h2>
                   <p className="text-xs leading-relaxed text-[#8f96a6]">
-                    O arquivo fica apenas nos aparelhos da sala, transferido via
-                    WebRTC com progresso em tempo real.
+                    Envie o arquivo direto via WebRTC ou compartilhe um link
+                    público do Drive para download paralelo.
                   </p>
                 </div>
               </div>
@@ -224,6 +349,62 @@ export function HomeScreen({
               {errorMessage && (
                 <div className="text-xs text-[#fca5a5] bg-[#ef4444]/10 rounded-lg px-3.5 py-2.5 leading-relaxed">
                   {errorMessage}
+                </div>
+              )}
+
+              {latestSaved && (
+                <div
+                  id="saved-hosted-room-card"
+                  className="rounded-xl bg-[#0f1115]/80 border border-[#e2a856]/25 p-3.5 space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#e2a856]">
+                        Sua sala salva
+                      </p>
+                      <p className="font-mono text-base font-semibold tracking-wider text-[#f4f5f8]">
+                        {latestSaved.roomCode}
+                      </p>
+                      {latestSaved.driveDocument && (
+                        <p className="text-[11px] text-[#8f96a6] truncate">
+                          {latestSaved.driveDocument.fileName} • Pág. {latestSaved.lastPage}
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Remover sala salva"
+                      title="Remover sala salva"
+                      onClick={() => onForgetHostedRoom(latestSaved.roomCode)}
+                      className="h-7 w-7 rounded-lg flex items-center justify-center text-[#6d7485] hover:text-[#e8eaef] hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      id="resume-hosted-room-btn"
+                      type="button"
+                      onClick={() => onReopenHostRoom(latestSaved.roomCode)}
+                      className="flex-1 h-9 rounded-lg bg-[#e2a856]/18 hover:bg-[#e2a856]/28 text-[#f3c677] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      Voltar
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Copiar link da sala salva"
+                      title="Copiar link de convite"
+                      onClick={() => void handleCopySavedLink(latestSaved.roomCode)}
+                      className="h-9 w-9 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[#c7cdd9] flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                    >
+                      {copiedSavedCode === latestSaved.roomCode ? (
+                        <Check className="h-3.5 w-3.5 text-[#4ade80]" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5 text-[#e2a856]" />
+                      )}
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -249,7 +430,7 @@ export function HomeScreen({
               <button
                 id="create-room-btn"
                 type="button"
-                onClick={() => onCreateRoom(selectedMode)}
+                onClick={onCreateRoom}
                 className="w-full h-12 rounded-xl bg-[#e2a856] hover:bg-[#eab66b] active:scale-[0.99] text-[#0f1115] font-semibold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-[0_8px_24px_-8px_rgba(226,168,86,0.45)]"
               >
                 <Plus className="h-4.5 w-4.5" strokeWidth={2.4} />
@@ -276,7 +457,7 @@ export function HomeScreen({
                     onChange={(e) =>
                       setRoomCodeInput(normalizeRoomCode(e.target.value))
                     }
-                    placeholder="LEITURA-4821"
+                    placeholder="DUO-4821"
                     autoCapitalize="characters"
                     autoCorrect="off"
                     spellCheck={false}
@@ -293,33 +474,6 @@ export function HomeScreen({
                   </button>
                 </div>
               </form>
-
-              {showTestOptions && (
-                <div className="pt-3 border-t border-white/[0.07]">
-                  <label
-                    htmlFor="local-tabs-checkbox"
-                    className="flex items-start gap-3 cursor-pointer select-none"
-                  >
-                    <input
-                      id="local-tabs-checkbox"
-                      type="checkbox"
-                      checked={localTabsMode}
-                      onChange={(e) => setLocalTabsMode(e.target.checked)}
-                      className="mt-1 h-4 w-4 accent-[#e2a856] cursor-pointer"
-                    />
-                    <span className="text-xs leading-relaxed text-[#a0a7b5]">
-                      <span className="inline-flex items-center gap-1.5 font-medium text-[#e8eaef]">
-                        <Radio className="h-3.5 w-3.5 text-[#e2a856]" />
-                        Abas locais neste navegador (BroadcastChannel)
-                      </span>
-                      <br />
-                      Ideal para testar duas abas offline sem depender de
-                      sinalização PeerJS. Para dispositivos diferentes, deixe
-                      desmarcado.
-                    </span>
-                  </label>
-                </div>
-              )}
             </div>
           </section>
         </div>

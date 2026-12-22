@@ -1,7 +1,6 @@
 import { useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
-  BookOpen,
   CloudDownload,
   FileUp,
   HardDrive,
@@ -14,7 +13,6 @@ interface DocumentSourcePickerProps {
   isLoading: boolean;
   onPickLocalFile: (file: File) => void;
   onLoadDriveLink: (link: string) => Promise<boolean> | boolean | void;
-  onLoadSample?: () => void;
   onActionStart?: () => void;
 }
 
@@ -23,7 +21,6 @@ export function DocumentSourcePicker({
   isLoading,
   onPickLocalFile,
   onLoadDriveLink,
-  onLoadSample,
   onActionStart,
 }: DocumentSourcePickerProps) {
   const [sourceTab, setSourceTab] = useState<'device' | 'drive'>('device');
@@ -125,22 +122,6 @@ export function DocumentSourcePicker({
             <FileUp className="h-4.5 w-4.5" />
             Escolher PDF, CBZ ou EPUB
           </button>
-
-          {onLoadSample && (
-            <button
-              id="lobby-load-sample-btn"
-              type="button"
-              disabled={isLoading}
-              onClick={() => {
-                onActionStart?.();
-                onLoadSample();
-              }}
-              className="w-full h-11 rounded-xl bg-[#202530] hover:bg-[#2a303e] disabled:opacity-45 text-xs font-medium text-[#d5dae5] flex items-center justify-center gap-2 transition-colors cursor-pointer"
-            >
-              <BookOpen className="h-4 w-4 text-[#e2a856]" />
-              Carregar HQ de demonstração (6 págs.)
-            </button>
-          )}
         </div>
       )}
 

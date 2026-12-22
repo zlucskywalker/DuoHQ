@@ -13,6 +13,7 @@ export type RoomStateAction =
       type: 'SET_DOCUMENT';
       document: ActiveDocumentMeta | null;
       initialGuestStatus?: ParticipantDocumentStatus;
+      initialPage?: number;
     }
   | {
       type: 'SET_PARTICIPANT_STATUS';
@@ -130,15 +131,18 @@ export function roomStateReducer(
         : 'ready';
       const nextParticipants = state.participants.map((p) => ({
         ...p,
-        documentStatus:
-          p.isHost || p.isSimulated ? 'ready' : guestStatus,
+        documentStatus: p.isHost ? 'ready' : guestStatus,
       }));
+      const initialPage =
+        totalPages > 0
+          ? Math.min(Math.max(Math.round(action.initialPage ?? 1), 1), totalPages)
+          : 1;
       return {
         ...state,
         participants: nextParticipants,
         activeDocument: action.document,
         totalPages,
-        currentPage: totalPages > 0 ? 1 : 1,
+        currentPage: initialPage,
         readingMode: 'page',
         votes: createClearedVotes(nextParticipants),
         turnEpoch: state.turnEpoch + 1,

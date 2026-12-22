@@ -10,7 +10,7 @@ export interface DriveFileMetadata {
   name: string;
   mimeType: string;
   size: number;
-  format: Exclude<DocumentFormat, 'sample'>;
+  format: DocumentFormat;
 }
 
 export interface DriveDownloadProgress {
@@ -148,7 +148,7 @@ export async function fetchDriveFileMetadata(
   const rawMime = data.mimeType?.trim() || '';
   const detected = detectDocumentFormat(name, rawMime);
 
-  if (!detected || detected === 'sample') {
+  if (!detected) {
     throw new Error(
       `Formato não suportado (${name}${rawMime ? ` • ${rawMime}` : ''}). Escolha um arquivo .pdf, .cbz ou .epub no Google Drive.`,
     );

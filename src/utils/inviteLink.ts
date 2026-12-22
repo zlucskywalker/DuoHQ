@@ -4,7 +4,6 @@ export interface BuildInviteUrlOptions {
   publicUrl?: string;
   currentOrigin?: string;
   currentPathname?: string;
-  localTabs?: boolean;
 }
 
 function stripTrailingSlashes(url: string): string {
@@ -40,24 +39,35 @@ export function buildInviteUrl(
 
   const params = new URLSearchParams();
   params.set('sala', normalizedCode);
-  if (options.localTabs) {
-    params.set('modo', 'local');
-  }
 
   return `${baseUrl}/?${params.toString()}`;
 }
 
 export function parseRoomParamsFromSearch(search: string): {
   roomCode: string | null;
-  localTabs: boolean;
 } {
   const params = new URLSearchParams(search);
   const rawCode = params.get('sala');
   const normalized = rawCode ? normalizeRoomCode(rawCode) : '';
-  const modo = params.get('modo');
 
   return {
     roomCode: normalized && isValidRoomCode(normalized) ? normalized : null,
-    localTabs: modo === 'local',
   };
+}
+
+export function syncBrowserRoomUrl(roomCode: string | null): void {
+  if (typeof window === 'undefined') return;
+  const basePath = window.location.pathname || '/';
+  if (roomCode) {
+    const normalized = normalizeRoomCode(roomCode);
+    if (normalized) {
+      window.history.replaceState(
+        {},
+        '',
+        `${basePath}?sala=${encodeURIComponent(normalized)}`,
+      );
+      return;
+    }
+  }
+  window.history.replaceState({}, '', basePath);
 }

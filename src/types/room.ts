@@ -1,14 +1,12 @@
 export type RoomRole = 'host' | 'guest';
 
-export type TransportMode = 'webrtc' | 'local-tabs';
-
 export type ReadingMode = 'page' | 'scroll';
 
 export type VoteDirection = 'next' | 'prev';
 
-export type DocumentFormat = 'pdf' | 'cbz' | 'epub' | 'sample';
+export type DocumentFormat = 'pdf' | 'cbz' | 'epub';
 
-export type DocumentSource = 'p2p' | 'drive' | 'sample';
+export type DocumentSource = 'p2p' | 'drive';
 
 export type ParticipantDocumentStatus = 'ready' | 'downloading';
 
@@ -23,7 +21,6 @@ export interface Participant {
   id: string;
   nickname: string;
   isHost: boolean;
-  isSimulated?: boolean;
   documentStatus?: ParticipantDocumentStatus;
   connectedAt: number;
 }
@@ -47,6 +44,14 @@ export interface DriveDocumentPayload {
   size: number;
   totalPages: number;
   currentPage: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  senderId: string;
+  senderNickname: string;
+  text: string;
+  timestamp: number;
 }
 
 export interface SharedRoomState {
@@ -144,6 +149,16 @@ export type P2PMessage =
       peerId: string;
       docId: string;
       status: ParticipantDocumentStatus;
+    }
+  | {
+      type: 'chat-send';
+      peerId: string;
+      nickname: string;
+      text: string;
+    }
+  | {
+      type: 'chat-message';
+      message: ChatMessage;
     }
   | {
       type: 'ping';

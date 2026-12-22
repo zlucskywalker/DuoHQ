@@ -6,22 +6,6 @@ export interface EpubChapter {
   pageNumber: number;
 }
 
-export interface SampleComicPanel {
-  caption: string;
-  dialogue?: string;
-  speaker?: string;
-  tone: 'amber' | 'slate' | 'dusk' | 'warm' | 'steel' | 'night';
-  aspect?: 'wide' | 'square' | 'tall';
-}
-
-export interface SamplePageData {
-  pageNumber: number;
-  chapter: string;
-  title: string;
-  subtitle: string;
-  panels: SampleComicPanel[];
-}
-
 export interface EpubDocumentHandle {
   mount: (container: HTMLElement) => Promise<void>;
   goToPage: (pageNumber: number) => Promise<void>;
@@ -49,6 +33,5 @@ export interface ParsedDocument {
     targetWidth?: number,
   ) => Promise<string>;
   epubController?: EpubDocumentHandle;
-  samplePages?: SamplePageData[];
   destroy: () => void;
 }

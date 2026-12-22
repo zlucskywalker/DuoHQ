@@ -31,7 +31,7 @@ const DOC: ActiveDocumentMeta = {
 
 describe('votingMachine', () => {
   it('advances and rewinds immediately with a single reader', () => {
-    let state = createInitialRoomState({ roomCode: 'LEITURA-1234', host: HOST });
+    let state = createInitialRoomState({ roomCode: 'DUO-1234', host: HOST });
     state = roomStateReducer(state, { type: 'SET_DOCUMENT', document: DOC });
     expect(state.currentPage).toBe(1);
 
@@ -54,7 +54,7 @@ describe('votingMachine', () => {
   });
 
   it('requires unanimity between two readers and resets votes on turn', () => {
-    let state = createInitialRoomState({ roomCode: 'LEITURA-4821', host: HOST });
+    let state = createInitialRoomState({ roomCode: 'DUO-4821', host: HOST });
     state = roomStateReducer(state, { type: 'SET_DOCUMENT', document: DOC });
     state = roomStateReducer(state, { type: 'ADD_PARTICIPANT', participant: GUEST });
 
@@ -89,7 +89,7 @@ describe('votingMachine', () => {
   });
 
   it('cancels own vote when tapping the same edge again and switches on opposite edge', () => {
-    let state = createInitialRoomState({ roomCode: 'LEITURA-4821', host: HOST });
+    let state = createInitialRoomState({ roomCode: 'DUO-4821', host: HOST });
     state = roomStateReducer(state, { type: 'SET_DOCUMENT', document: DOC });
     state = roomStateReducer(state, { type: 'ADD_PARTICIPANT', participant: GUEST });
     state = roomStateReducer(state, { type: 'JUMP_TO_PAGE', page: 3 });
@@ -124,7 +124,7 @@ describe('votingMachine', () => {
   });
 
   it('reports split vote when participants disagree', () => {
-    let state = createInitialRoomState({ roomCode: 'LEITURA-4821', host: HOST });
+    let state = createInitialRoomState({ roomCode: 'DUO-4821', host: HOST });
     state = roomStateReducer(state, { type: 'SET_DOCUMENT', document: DOC });
     state = roomStateReducer(state, { type: 'ADD_PARTICIPANT', participant: GUEST });
     state = roomStateReducer(state, { type: 'JUMP_TO_PAGE', page: 2 });
@@ -148,7 +148,7 @@ describe('votingMachine', () => {
   });
 
   it('blocks prev on page 1 and next on the last page', () => {
-    let state = createInitialRoomState({ roomCode: 'LEITURA-4821', host: HOST });
+    let state = createInitialRoomState({ roomCode: 'DUO-4821', host: HOST });
     state = roomStateReducer(state, { type: 'SET_DOCUMENT', document: DOC });
 
     state = roomStateReducer(state, {
@@ -170,7 +170,7 @@ describe('votingMachine', () => {
   });
 
   it('re-evaluates unanimity dynamically when a participant disconnects', () => {
-    let state = createInitialRoomState({ roomCode: 'LEITURA-4821', host: HOST });
+    let state = createInitialRoomState({ roomCode: 'DUO-4821', host: HOST });
     state = roomStateReducer(state, { type: 'SET_DOCUMENT', document: DOC });
     state = roomStateReducer(state, { type: 'ADD_PARTICIPANT', participant: GUEST });
 
@@ -199,7 +199,7 @@ describe('votingMachine', () => {
       isHost: false,
       connectedAt: 3000,
     };
-    let state = createInitialRoomState({ roomCode: 'LEITURA-4821', host: HOST });
+    let state = createInitialRoomState({ roomCode: 'DUO-4821', host: HOST });
     state = roomStateReducer(state, { type: 'SET_DOCUMENT', document: DOC });
     state = roomStateReducer(state, { type: 'ADD_PARTICIPANT', participant: GUEST });
     state = roomStateReducer(state, {
@@ -221,7 +221,7 @@ describe('votingMachine', () => {
   });
 
   it('clears votes in scroll mode, ignores votes while scrolling, and clamps jumpToPage', () => {
-    let state = createInitialRoomState({ roomCode: 'LEITURA-4821', host: HOST });
+    let state = createInitialRoomState({ roomCode: 'DUO-4821', host: HOST });
     state = roomStateReducer(state, { type: 'SET_DOCUMENT', document: DOC });
     state = roomStateReducer(state, { type: 'ADD_PARTICIPANT', participant: GUEST });
     state = roomStateReducer(state, {
@@ -249,7 +249,7 @@ describe('votingMachine', () => {
   });
 
   it('clears an active vote cleanly via CLEAR_VOTE (Escape shortcut)', () => {
-    let state = createInitialRoomState({ roomCode: 'LEITURA-4821', host: HOST });
+    let state = createInitialRoomState({ roomCode: 'DUO-4821', host: HOST });
     state = roomStateReducer(state, { type: 'SET_DOCUMENT', document: DOC });
     state = roomStateReducer(state, { type: 'ADD_PARTICIPANT', participant: GUEST });
 
@@ -270,7 +270,7 @@ describe('votingMachine', () => {
   });
 
   it('excludes downloading participants from quorum and blocks their votes until ready', () => {
-    let state = createInitialRoomState({ roomCode: 'LEITURA-4821', host: HOST });
+    let state = createInitialRoomState({ roomCode: 'DUO-4821', host: HOST });
     state = roomStateReducer(state, { type: 'ADD_PARTICIPANT', participant: GUEST });
     state = roomStateReducer(state, {
       type: 'SET_DOCUMENT',
@@ -321,5 +321,29 @@ describe('votingMachine', () => {
     });
     expect(state.currentPage).toBe(2);
     expect(getVotingSummary(state, HOST.id).nextVotes).toBe(1);
+  });
+
+  it('respects and clamps initialPage when setting a document', () => {
+    let state = createInitialRoomState({ roomCode: 'DUO-2222', host: HOST });
+    state = roomStateReducer(state, {
+      type: 'SET_DOCUMENT',
+      document: DOC,
+      initialPage: 3,
+    });
+    expect(state.currentPage).toBe(3);
+
+    state = roomStateReducer(state, {
+      type: 'SET_DOCUMENT',
+      document: DOC,
+      initialPage: 99,
+    });
+    expect(state.currentPage).toBe(5);
+
+    state = roomStateReducer(state, {
+      type: 'SET_DOCUMENT',
+      document: DOC,
+      initialPage: 0,
+    });
+    expect(state.currentPage).toBe(1);
   });
 });

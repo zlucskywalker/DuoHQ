@@ -216,51 +216,6 @@ export function PageNavigator({
               />
             ))}
 
-          {parsedDoc.format === 'sample' &&
-            parsedDoc.samplePages?.map((sample) => {
-              const isCurrent = sample.pageNumber === currentPage;
-              return (
-                <button
-                  key={sample.pageNumber}
-                  id={`nav-page-${sample.pageNumber}`}
-                  type="button"
-                  onClick={() => onSelectPage(sample.pageNumber)}
-                  className={`rounded-xl overflow-hidden bg-[#161920] border p-3.5 text-left transition-all cursor-pointer aspect-[3/4] flex flex-col justify-between ${
-                    isCurrent
-                      ? 'border-[#e2a856] ring-2 ring-[#e2a856]/30'
-                      : 'border-white/[0.08] hover:border-white/[0.22]'
-                  }`}
-                >
-                  <div className="space-y-1.5">
-                    <span className="font-mono text-[10px] tracking-[0.14em] text-[#e2a856]">
-                      {sample.chapter}
-                    </span>
-                    <p
-                      className="text-sm font-medium text-[#f4f5f8] leading-snug"
-                      style={{ fontFamily: 'var(--font-display)' }}
-                    >
-                      {sample.title}
-                    </p>
-                  </div>
-                  <div className="space-y-1">
-                    <div className="grid grid-cols-2 gap-1">
-                      <div className="h-5 rounded-xs bg-white/[0.08] col-span-2" />
-                      <div className="h-6 rounded-xs bg-[#e2a856]/18" />
-                      <div className="h-6 rounded-xs bg-white/[0.06]" />
-                    </div>
-                    <div className="pt-1 flex items-center justify-between text-[11px] font-mono">
-                      <span className={isCurrent ? 'text-[#e2a856] font-semibold' : 'text-[#a0a7b5]'}>
-                        Pág. {sample.pageNumber}
-                      </span>
-                      {isCurrent && (
-                        <span className="text-[9px] uppercase text-[#e2a856]">Atual</span>
-                      )}
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
-
           {parsedDoc.format === 'epub' &&
             pageNumbers.map((pageNumber) => {
               const isCurrent = pageNumber === currentPage;

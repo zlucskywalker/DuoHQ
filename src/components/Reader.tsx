@@ -12,7 +12,7 @@ import {
   type ReactZoomPanPinchContentRef,
 } from 'react-zoom-pan-pinch';
 import { ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
-import type { ParsedDocument, SampleComicPanel, SamplePageData } from '@/services/parsers';
+import type { ParsedDocument } from '@/services/parsers';
 import type { VoteDirection, VotingSummary } from '@/types/room';
 import { classifyTapZone, isShortTap } from '@/utils/gestureMath';
 
@@ -33,110 +33,6 @@ interface ReaderProps {
   hudVisible?: boolean;
   onToggleHud: () => void;
   onZoomScaleChange?: (scale: number) => void;
-}
-
-const PANEL_TONES: Record<SampleComicPanel['tone'], string> = {
-  night: 'from-[#141923] to-[#0d1016]',
-  amber: 'from-[#2a2117] to-[#171310]',
-  slate: 'from-[#1a202c] to-[#12161e]',
-  dusk: 'from-[#231d24] to-[#131117]',
-  warm: 'from-[#281e18] to-[#161211]',
-  steel: 'from-[#192026] to-[#111519]',
-};
-
-const SAMPLE_PAGE_WIDTH = 540;
-const SAMPLE_PAGE_HEIGHT = 738;
-
-function SamplePageView({
-  page,
-  viewportWidth,
-  viewportHeight,
-  verticalInset,
-}: {
-  page: SamplePageData;
-  viewportWidth: number;
-  viewportHeight: number;
-  verticalInset: number;
-}) {
-  const safeW = Math.max((viewportWidth || 800) - 24, 180);
-  const safeH = Math.max((viewportHeight || 600) - verticalInset, 180);
-  const fitScale = Math.min(
-    safeW / SAMPLE_PAGE_WIDTH,
-    safeH / SAMPLE_PAGE_HEIGHT,
-    1.15,
-  );
-  const scaledW = Math.round(SAMPLE_PAGE_WIDTH * fitScale);
-  const scaledH = Math.round(SAMPLE_PAGE_HEIGHT * fitScale);
-
-  return (
-    <div
-      className="relative mx-auto shrink-0 select-none"
-      style={{ width: scaledW, height: scaledH }}
-    >
-      <div
-        className="bg-[#14171d] border border-white/[0.1] rounded-md shadow-2xl p-6 flex flex-col gap-3 overflow-hidden select-none origin-top-left"
-        style={{
-          width: SAMPLE_PAGE_WIDTH,
-          height: SAMPLE_PAGE_HEIGHT,
-          transform: `scale(${fitScale})`,
-        }}
-      >
-        <div className="flex items-end justify-between border-b border-white/[0.08] pb-2.5">
-          <div>
-            <p className="font-mono text-[10px] tracking-[0.2em] text-[#e2a856]">
-              {page.chapter}
-            </p>
-            <h2
-              className="text-xl font-medium text-[#f4f5f8] leading-tight"
-              style={{ fontFamily: 'var(--font-display)' }}
-            >
-              {page.title}
-            </h2>
-            <p className="text-[11px] text-[#8f96a6]">{page.subtitle}</p>
-          </div>
-          <span className="font-mono text-xs text-[#6d7485]">
-            {String(page.pageNumber).padStart(2, '0')}
-          </span>
-        </div>
-
-        <div className="flex-1 grid grid-cols-2 gap-2.5 min-h-0">
-          {page.panels.map((panel, index) => (
-            <div
-              key={`${page.pageNumber}-${index}`}
-              className={`rounded border border-white/[0.12] bg-gradient-to-br ${PANEL_TONES[panel.tone]} p-3.5 flex flex-col justify-between relative overflow-hidden ${
-                panel.aspect === 'wide' ? 'col-span-2' : 'col-span-1'
-              }`}
-            >
-              <div className="bg-[#f2efe9] text-[#111318] text-[11px] leading-snug font-medium px-2.5 py-1.5 rounded-xs self-start max-w-[92%] shadow-sm">
-                {panel.caption}
-              </div>
-
-              {panel.dialogue && (
-                <div className="self-end max-w-[90%] mt-2 bg-[#0f1115]/90 border border-[#e2a856]/40 rounded-xl rounded-br-xs px-3 py-2">
-                  {panel.speaker && (
-                    <p className="font-mono text-[9px] tracking-[0.12em] text-[#e2a856] mb-0.5">
-                      {panel.speaker}
-                    </p>
-                  )}
-                  <p
-                    className="text-xs text-[#f4f5f8] italic leading-snug"
-                    style={{ fontFamily: 'var(--font-display)' }}
-                  >
-                    “{panel.dialogue}”
-                  </p>
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-
-        <div className="flex items-center justify-between text-[9.5px] font-mono text-[#6d7485] pt-0.5">
-          <span>CRÔNICAS DA SALA SILENCIOSA</span>
-          <span>AMOSTRA LOCAL • PINÇA / DUPLO TOQUE PARA ZOOM</span>
-        </div>
-      </div>
-    </div>
-  );
 }
 
 export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
@@ -481,11 +377,6 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
       ? parsedDoc.imageUrls?.[currentPage - 1]
       : undefined;
 
-  const currentSamplePage =
-    parsedDoc.format === 'sample'
-      ? parsedDoc.samplePages?.[currentPage - 1]
-      : undefined;
-
   // Texto compacto de status de votação
   let statusBadgeText: string | null = null;
   let statusTone: 'amber' | 'split' | 'sage' = 'amber';
@@ -513,7 +404,6 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     hudVisible && hasRoomForHud
       ? 'pt-16 pb-14 px-2 sm:px-4'
       : 'p-2 sm:p-4';
-  const sampleVerticalInset = hudVisible && hasRoomForHud ? 132 : 36;
 
   return (
     <div
@@ -582,19 +472,6 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
               <div
                 ref={epubContainerRef}
                 className="epub-stage w-[min(94vw,760px)] h-full max-h-[920px] mx-auto bg-[#0f1115] rounded-md overflow-hidden"
-              />
-            </div>
-          )}
-
-          {parsedDoc.format === 'sample' && currentSamplePage && (
-            <div
-              className={`w-full h-full min-w-0 min-h-0 flex items-center justify-center transition-[padding] duration-200 ${framePaddingClass}`}
-            >
-              <SamplePageView
-                page={currentSamplePage}
-                viewportWidth={viewport.width}
-                viewportHeight={viewport.height}
-                verticalInset={sampleVerticalInset}
               />
             </div>
           )}
