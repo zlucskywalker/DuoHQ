@@ -38,6 +38,9 @@ jobs:
         env:
           VITE_PUBLIC_URL: ${{ vars.VITE_PUBLIC_URL || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}
           VITE_GOOGLE_DRIVE_API_KEY: ${{ vars.VITE_GOOGLE_DRIVE_API_KEY }}
+          VITE_TURN_SERVERS_JSON: ${{ vars.VITE_TURN_SERVERS_JSON }}
+          VITE_METERED_API_KEY: ${{ vars.VITE_METERED_API_KEY }}
+          VITE_METERED_DOMAIN: ${{ vars.VITE_METERED_DOMAIN }}
         run: npm run build
 
       - name: Configure GitHub Pages

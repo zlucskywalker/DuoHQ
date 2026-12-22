@@ -19,6 +19,32 @@ export type ConnectionStatus =
   | 'reconnecting'
   | 'error';
 
+export type SignalingState =
+  | 'idle'
+  | 'connecting'
+  | 'open'
+  | 'disconnected'
+  | 'error';
+
+export type IceState =
+  | 'idle'
+  | 'new'
+  | 'checking'
+  | 'connected'
+  | 'completed'
+  | 'disconnected'
+  | 'failed'
+  | 'closed';
+
+export interface ConnectionDiagnostics {
+  localPeerId: string;
+  signalingState: SignalingState;
+  iceState: IceState;
+  iceTransportMode: 'STUN' | 'STUN + TURN';
+  phaseLabel: string;
+  lastError: string | null;
+}
+
 export interface Participant {
   id: string;
   nickname: string;
@@ -109,6 +135,15 @@ export interface TransferProgress {
 }
 
 export type P2PMessage =
+  | {
+      type: 'JOIN_REQUEST';
+      peerId: string;
+      nickname: string;
+    }
+  | {
+      type: 'ROOM_STATE';
+      state: SharedRoomState;
+    }
   | {
       type: 'hello';
       peerId: string;

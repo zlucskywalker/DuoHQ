@@ -11,10 +11,12 @@ import {
   MessageSquare,
   Minus,
   Plus,
+  RefreshCw,
   Sun,
   Users,
 } from 'lucide-react';
 import type {
+  ConnectionDiagnostics,
   ConnectionStatus,
   Participant,
   ReadingMode,
@@ -26,6 +28,7 @@ interface RoomTopBarProps {
   roomCode: string;
   role: RoomRole;
   connectionStatus: ConnectionStatus;
+  diagnostics: ConnectionDiagnostics;
   participants: Participant[];
   readingMode: ReadingMode;
   hasDocument: boolean;
@@ -41,6 +44,7 @@ interface RoomTopBarProps {
   onLeave: () => void;
   onCopyInvite: () => Promise<boolean>;
   onCopyProgressLink: () => void;
+  onRetryConnection: () => void;
   onModeChange: (mode: ReadingMode) => void;
   onOpenDocumentPicker: () => void;
   onToggleEditions: () => void;
@@ -71,6 +75,7 @@ export function RoomTopBar({
   roomCode,
   role,
   connectionStatus,
+  diagnostics,
   participants,
   readingMode,
   hasDocument,
@@ -86,6 +91,7 @@ export function RoomTopBar({
   onLeave,
   onCopyInvite,
   onCopyProgressLink,
+  onRetryConnection,
   onModeChange,
   onOpenDocumentPicker,
   onToggleEditions,
@@ -312,7 +318,7 @@ export function RoomTopBar({
           </button>
 
           {showPeers && (
-            <div className="absolute right-0 top-12 w-72 rounded-xl bg-[#161920] border border-white/[0.1] shadow-2xl p-3 space-y-2.5 z-50">
+            <div className="absolute right-0 top-12 w-[min(calc(100vw-1.5rem),304px)] rounded-xl bg-[#161920] border border-white/[0.1] shadow-2xl p-3 space-y-3 z-50">
               <div className="flex items-center justify-between text-[11px] text-[#8f96a6]">
                 <span>{STATUS_LABEL[connectionStatus]}</span>
                 <span className="inline-flex items-center gap-1">
@@ -326,7 +332,7 @@ export function RoomTopBar({
                   )}
                 </span>
               </div>
-              <div className="space-y-1.5 max-h-48 overflow-y-auto">
+              <div className="space-y-1.5 max-h-40 overflow-y-auto">
                 {participants.map((p) => (
                   <div
                     key={p.id}
@@ -347,6 +353,75 @@ export function RoomTopBar({
                     </div>
                   </div>
                 ))}
+              </div>
+
+              <div
+                id="p2p-diagnostics-panel"
+                className="pt-2.5 border-t border-white/[0.08] space-y-1.5 text-[11px]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#8f96a6]">
+                    Diagnóstico P2P
+                  </span>
+                  <button
+                    id="popover-reconnect-btn"
+                    type="button"
+                    onClick={onRetryConnection}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[10px] text-[#e8eaef] transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="h-2.5 w-2.5" />
+                    Reconectar
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-[auto_1fr] gap-x-2.5 gap-y-1 font-mono text-[10px]">
+                  <span className="text-[#6d7485]">Peer local</span>
+                  <span
+                    className="text-[#c7cdd9] truncate text-right"
+                    title={diagnostics.localPeerId}
+                  >
+                    {diagnostics.localPeerId || '—'}
+                  </span>
+
+                  <span className="text-[#6d7485]">Signaling</span>
+                  <span className="text-[#c7cdd9] text-right">
+                    {diagnostics.signalingState}
+                  </span>
+
+                  <span className="text-[#6d7485]">ICE</span>
+                  <span className="text-right">
+                    <span
+                      className={`inline-block px-1.5 py-0.5 rounded ${
+                        diagnostics.iceState === 'connected' ||
+                        diagnostics.iceState === 'completed'
+                          ? 'bg-[#4ade80]/15 text-[#4ade80]'
+                          : diagnostics.iceState === 'failed' ||
+                              diagnostics.iceState === 'disconnected'
+                            ? 'bg-[#ef4444]/15 text-[#fca5a5]'
+                            : diagnostics.iceState === 'checking' ||
+                                diagnostics.iceState === 'new'
+                              ? 'bg-[#e2a856]/15 text-[#e2a856]'
+                              : 'bg-white/[0.06] text-[#a0a7b5]'
+                      }`}
+                    >
+                      {diagnostics.iceState}
+                    </span>
+                  </span>
+
+                  <span className="text-[#6d7485]">Transporte</span>
+                  <span className="text-[#c7cdd9] text-right">
+                    {diagnostics.iceTransportMode}
+                  </span>
+
+                  <span className="text-[#6d7485]">Último erro</span>
+                  <span
+                    className={`text-right break-words ${
+                      diagnostics.lastError ? 'text-[#fca5a5]' : 'text-[#8f96a6]'
+                    }`}
+                  >
+                    {diagnostics.lastError ?? 'Nenhum'}
+                  </span>
+                </div>
               </div>
             </div>
           )}

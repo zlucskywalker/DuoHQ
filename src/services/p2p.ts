@@ -2,8 +2,10 @@ import Peer, { type DataConnection } from 'peerjs';
 import type {
   ActiveDocumentMeta,
   ChatMessage,
+  ConnectionDiagnostics,
   ConnectionStatus,
   DriveDocumentPayload,
+  IceState,
   P2PMessage,
   ParticipantDocumentStatus,
   ReadingMode,
@@ -12,23 +14,176 @@ import type {
   TransferProgress,
   VoteDirection,
 } from '@/types/room';
-import { roomCodeToHostPeerId } from '@/utils/roomCode';
+import { normalizeRoomCode, roomCodeToHostPeerId } from '@/utils/roomCode';
 
 export const CHUNK_SIZE = 64 * 1024; // 64 KB
+export const CONNECTION_TIMEOUT_MS = 12_000;
+const JOIN_RETRY_DELAY_MS = 2_500;
+const ICE_DISCONNECTED_GRACE_MS = 4_000;
+const IMMEDIATE_RECONNECT_COOLDOWN_MS = 1_500;
+const METERED_CACHE_TTL_MS = 10 * 60 * 1000;
+const METERED_FETCH_TIMEOUT_MS = 4_000;
+
 export const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: 'stun:stun2.l.google.com:19302' },
-  { urls: 'stun:global.stun.twilio.com:3478' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
 ];
+
 const HIGH_WATER_MARK = 512 * 1024; // 512 KB backpressure limit
 const HEARTBEAT_INTERVAL_MS = 5000;
 const HEARTBEAT_TIMEOUT_MS = 15000;
 const MAX_HOST_ID_RETRIES = 4;
 const MAX_CHAT_LENGTH = 500;
 
+let cachedMeteredServers: {
+  cacheKey: string;
+  servers: RTCIceServer[];
+  expiresAt: number;
+} | null = null;
+
+function isValidIceServerEntry(value: unknown): value is RTCIceServer {
+  if (!value || typeof value !== 'object') return false;
+  const entry = value as Partial<RTCIceServer>;
+  if (typeof entry.urls === 'string' && entry.urls.trim().length > 0) {
+    return true;
+  }
+  if (
+    Array.isArray(entry.urls) &&
+    entry.urls.length > 0 &&
+    entry.urls.every((u) => typeof u === 'string' && u.trim().length > 0)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function parseTurnServersJson(raw?: string): RTCIceServer[] {
+  const trimmed = raw?.trim();
+  if (!trimmed) return [];
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(isValidIceServerEntry);
+  } catch {
+    return [];
+  }
+}
+
+export function hasTurnServer(servers: RTCIceServer[]): boolean {
+  return servers.some((server) => {
+    const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
+    return urls.some((url) => /^turns?:/i.test(url.trim()));
+  });
+}
+
+function normalizeMeteredUrl(apiKeyOrUrl: string, domain?: string): string {
+  const trimmed = apiKeyOrUrl.trim();
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  const rawDomain = domain?.trim() || 'global.metered.live';
+  const normalizedHost = rawDomain.includes('.')
+    ? rawDomain.replace(/^https?:\/\//i, '').replace(/\/+$/, '')
+    : `${rawDomain}.metered.live`;
+  return `https://${normalizedHost}/api/v1/turn/credentials?apiKey=${encodeURIComponent(trimmed)}`;
+}
+
+export async function fetchMeteredTurnServers(
+  apiKey: string,
+  domain?: string,
+  signal?: AbortSignal,
+): Promise<RTCIceServer[]> {
+  const trimmedKey = apiKey.trim();
+  if (!trimmedKey) return [];
+  const url = normalizeMeteredUrl(trimmedKey, domain);
+
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), METERED_FETCH_TIMEOUT_MS);
+  const onExternalAbort = () => controller.abort();
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    if (!response.ok) return [];
+    const payload = await response.json();
+    if (!Array.isArray(payload)) return [];
+    return payload.filter(isValidIceServerEntry);
+  } catch {
+    return [];
+  } finally {
+    window.clearTimeout(timeout);
+    signal?.removeEventListener('abort', onExternalAbort);
+  }
+}
+
+export interface ResolveIceServersOverrides {
+  turnServersJson?: string;
+  meteredApiKey?: string;
+  meteredDomain?: string;
+}
+
+export async function resolveIceServers(
+  overrides?: ResolveIceServersOverrides,
+): Promise<{ iceServers: RTCIceServer[]; usesTurn: boolean }> {
+  const turnJson =
+    overrides?.turnServersJson !== undefined
+      ? overrides.turnServersJson
+      : (import.meta.env?.VITE_TURN_SERVERS_JSON ?? '');
+  const meteredKey =
+    overrides?.meteredApiKey !== undefined
+      ? overrides.meteredApiKey
+      : (import.meta.env?.VITE_METERED_API_KEY ?? '');
+  const meteredDomain =
+    overrides?.meteredDomain !== undefined
+      ? overrides.meteredDomain
+      : (import.meta.env?.VITE_METERED_DOMAIN ?? '');
+
+  const merged: RTCIceServer[] = [...DEFAULT_ICE_SERVERS];
+  const staticTurn = parseTurnServersJson(turnJson);
+  merged.push(...staticTurn);
+
+  const trimmedMetered = meteredKey.trim();
+  if (trimmedMetered) {
+    const cacheKey = `${meteredDomain.trim()}|${trimmedMetered}`;
+    const useCache = overrides === undefined;
+    if (
+      useCache &&
+      cachedMeteredServers &&
+      cachedMeteredServers.cacheKey === cacheKey &&
+      cachedMeteredServers.expiresAt > Date.now()
+    ) {
+      merged.push(...cachedMeteredServers.servers);
+    } else {
+      const dynamicServers = await fetchMeteredTurnServers(
+        trimmedMetered,
+        meteredDomain,
+      );
+      if (dynamicServers.length > 0) {
+        if (useCache) {
+          cachedMeteredServers = {
+            cacheKey,
+            servers: dynamicServers,
+            expiresAt: Date.now() + METERED_CACHE_TTL_MS,
+          };
+        }
+        merged.push(...dynamicServers);
+      }
+    }
+  }
+
+  return {
+    iceServers: merged,
+    usesTurn: hasTurnServer(merged),
+  };
+}
+
 export interface TransportCallbacks {
   onStatusChange: (status: ConnectionStatus, errorMessage?: string) => void;
+  onDiagnosticsChange?: (diagnostics: ConnectionDiagnostics) => void;
   onHostUnavailable?: () => void;
   onHostIdInUse?: () => void;
   onPeerJoin?: (peerId: string, nickname: string) => void;
@@ -56,7 +211,9 @@ export interface RoomTransport {
   start: () => void;
   destroy: () => void;
   reconnect: () => void;
+  forceReconnect: () => void;
   broadcastState: (state: SharedRoomState) => void;
+  sendStateToPeer: (peerId: string, state: SharedRoomState) => void;
   sendVote: (direction: VoteDirection) => void;
   sendClearVote: () => void;
   sendModeChange: (mode: ReadingMode) => void;
@@ -153,143 +310,436 @@ export class PeerJsRoomTransport implements RoomTransport {
   private readonly role: RoomRole;
   private readonly nickname: string;
   private readonly callbacks: TransportCallbacks;
+  private readonly effectivePeerId: string;
   private peer: Peer | null = null;
   private hostConnection: DataConnection | null = null;
   private guestConnections = new Map<string, DataConnection>();
   private lastPongByPeer = new Map<string, number>();
   private incomingFiles = new Map<string, IncomingFileAssembly>();
+  private attachedIceListeners = new WeakSet<DataConnection>();
+  private iceCleanupFns = new Map<DataConnection, () => void>();
   private heartbeatTimer: number | null = null;
   private reconnectTimer: number | null = null;
   private hostIdRetryTimer: number | null = null;
+  private connectionTimeoutTimer: number | null = null;
+  private joinRetryTimer: number | null = null;
+  private iceDisconnectTimer: number | null = null;
   private reconnectAttempt = 0;
   private hostIdRetryCount = 0;
+  private lastImmediateReconnectAt = 0;
+  private startGeneration = 0;
+  private hasReceivedRoomState = false;
+  private sawPeerUnavailable = false;
+  private guestHalted = false;
   private destroyed = false;
+  private diagnostics: ConnectionDiagnostics;
 
   constructor(options: CreateTransportOptions) {
-    this.roomCode = options.roomCode;
+    this.roomCode = normalizeRoomCode(options.roomCode);
     this.role = options.role;
     this.nickname = options.nickname;
     this.localPeerId = options.localPeerId;
+    this.effectivePeerId =
+      this.role === 'host'
+        ? roomCodeToHostPeerId(this.roomCode)
+        : this.localPeerId;
     this.callbacks = options.callbacks;
+    this.diagnostics = {
+      localPeerId: this.effectivePeerId,
+      signalingState: 'idle',
+      iceState: 'idle',
+      iceTransportMode: 'STUN',
+      phaseLabel: 'Preparando conexão...',
+      lastError: null,
+    };
+  }
+
+  private emitDiagnostics(patch: Partial<ConnectionDiagnostics>): void {
+    this.diagnostics = {
+      ...this.diagnostics,
+      ...patch,
+    };
+    this.callbacks.onDiagnosticsChange?.(this.diagnostics);
+  }
+
+  private clearGuestTimers(): void {
+    if (this.connectionTimeoutTimer !== null) {
+      window.clearTimeout(this.connectionTimeoutTimer);
+      this.connectionTimeoutTimer = null;
+    }
+    if (this.joinRetryTimer !== null) {
+      window.clearTimeout(this.joinRetryTimer);
+      this.joinRetryTimer = null;
+    }
+    if (this.iceDisconnectTimer !== null) {
+      window.clearTimeout(this.iceDisconnectTimer);
+      this.iceDisconnectTimer = null;
+    }
+  }
+
+  private startGuestConnectionTimeout(reset = false): void {
+    if (this.role !== 'guest' || this.destroyed) return;
+    if (!reset && this.connectionTimeoutTimer !== null) {
+      return;
+    }
+    if (this.connectionTimeoutTimer !== null) {
+      window.clearTimeout(this.connectionTimeoutTimer);
+    }
+    this.connectionTimeoutTimer = window.setTimeout(() => {
+      this.connectionTimeoutTimer = null;
+      this.handleGuestConnectionTimeout();
+    }, CONNECTION_TIMEOUT_MS);
+  }
+
+  private failGuestConnection(reason: string, lastError: string): void {
+    if (this.destroyed || this.role !== 'guest') return;
+    this.guestHalted = true;
+    this.clearGuestTimers();
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.stopHeartbeat();
+
+    const stalledConn = this.hostConnection;
+    this.hostConnection = null;
+    if (stalledConn) {
+      this.detachIceListeners(stalledConn);
+      try {
+        stalledConn.close();
+      } catch {
+        // ignore
+      }
+    }
+
+    this.emitDiagnostics({
+      phaseLabel: 'Conexão não estabelecida',
+      lastError,
+    });
+    this.callbacks.onStatusChange('error', reason);
+  }
+
+  private handleGuestConnectionTimeout(): void {
+    if (this.destroyed || this.role !== 'guest' || this.hasReceivedRoomState) {
+      return;
+    }
+
+    const { signalingState, iceState } = this.diagnostics;
+    if (signalingState !== 'open') {
+      this.failGuestConnection(
+        'Não foi possível conectar ao servidor de sinalização (timeout de 12s).',
+        'Signaling timeout (12s)',
+      );
+      return;
+    }
+    if (this.sawPeerUnavailable) {
+      this.failGuestConnection(
+        `Host offline ou código de sala (${this.roomCode}) não encontrado (peer-unavailable).`,
+        'peer-unavailable (12s)',
+      );
+      return;
+    }
+    if (this.hostConnection?.open && !this.hasReceivedRoomState) {
+      this.failGuestConnection(
+        'Canal P2P aberto, mas o Host não enviou ROOM_STATE (timeout de 12s).',
+        'ROOM_STATE timeout (12s)',
+      );
+      return;
+    }
+    if (iceState === 'checking' || iceState === 'new' || iceState === 'disconnected') {
+      this.failGuestConnection(
+        `Host offline ou rede bloqueando P2P (ICE ${iceState}).`,
+        `ICE ${iceState} (timeout 12s)`,
+      );
+      return;
+    }
+    this.failGuestConnection(
+      'Host offline ou rede bloqueando P2P (timeout de 12s).',
+      'Connection timeout (12s)',
+    );
+  }
+
+  private detachIceListeners(conn: DataConnection): void {
+    const cleanup = this.iceCleanupFns.get(conn);
+    if (cleanup) {
+      cleanup();
+      this.iceCleanupFns.delete(conn);
+    }
+  }
+
+  private attachIceListeners(
+    conn: DataConnection,
+    onState: (state: IceState) => void,
+  ): void {
+    if (this.attachedIceListeners.has(conn)) return;
+    this.attachedIceListeners.add(conn);
+
+    const handleIce = (rawState: RTCIceConnectionState) => {
+      if (this.destroyed) return;
+      onState(rawState as IceState);
+    };
+
+    const peerConn = conn.peerConnection;
+    const domListener = () => {
+      if (peerConn?.iceConnectionState) {
+        handleIce(peerConn.iceConnectionState);
+      }
+    };
+
+    try {
+      conn.on('iceStateChanged', handleIce);
+    } catch {
+      // ignore if mock/connection doesn't emit iceStateChanged
+    }
+
+    if (peerConn && typeof peerConn.addEventListener === 'function') {
+      try {
+        peerConn.addEventListener('iceconnectionstatechange', domListener);
+      } catch {
+        // ignore
+      }
+    }
+
+    this.iceCleanupFns.set(conn, () => {
+      try {
+        conn.off?.('iceStateChanged', handleIce);
+      } catch {
+        // ignore
+      }
+      if (peerConn && typeof peerConn.removeEventListener === 'function') {
+        try {
+          peerConn.removeEventListener('iceconnectionstatechange', domListener);
+        } catch {
+          // ignore
+        }
+      }
+    });
   }
 
   start(): void {
     if (this.destroyed) return;
+    const gen = ++this.startGeneration;
+    this.guestHalted = false;
+    this.hasReceivedRoomState = false;
+    this.sawPeerUnavailable = false;
+
     if (this.hostIdRetryCount === 0) {
+      this.emitDiagnostics({
+        signalingState: 'connecting',
+        iceState: 'idle',
+        phaseLabel: 'Conectando ao servidor...',
+        lastError: null,
+      });
       this.callbacks.onStatusChange('connecting');
+    } else {
+      this.emitDiagnostics({
+        signalingState: 'connecting',
+        phaseLabel: 'Reabrindo sala como Host...',
+      });
     }
 
-    const peerId =
-      this.role === 'host'
-        ? roomCodeToHostPeerId(this.roomCode)
-        : this.localPeerId;
+    if (this.role === 'guest') {
+      this.startGuestConnectionTimeout(true);
+    }
 
-    const peer = new Peer(peerId, {
-      debug: 0,
-      config: {
-        iceServers: DEFAULT_ICE_SERVERS,
-      },
-    });
+    void resolveIceServers().then(({ iceServers, usesTurn }) => {
+      if (this.destroyed || gen !== this.startGeneration) return;
 
-    this.peer = peer;
+      this.emitDiagnostics({
+        iceTransportMode: usesTurn ? 'STUN + TURN' : 'STUN',
+      });
 
-    peer.on('open', () => {
-      if (this.destroyed || this.peer !== peer) return;
-      this.reconnectAttempt = 0;
-      this.hostIdRetryCount = 0;
-      if (this.role === 'host') {
-        this.callbacks.onStatusChange('connected');
-        this.startHostHeartbeat();
-      } else {
-        this.dialHost();
-      }
-    });
+      const peer = new Peer(this.effectivePeerId, {
+        debug: 0,
+        config: {
+          iceServers,
+        },
+      });
 
-    peer.on('connection', (conn) => {
-      if (this.role !== 'host' || this.destroyed) {
-        conn.close();
-        return;
-      }
-      this.attachGuestConnection(conn);
-    });
+      this.peer = peer;
 
-    peer.on('disconnected', () => {
-      if (this.destroyed || this.peer !== peer) return;
-      this.callbacks.onStatusChange('reconnecting');
-      this.scheduleReconnect();
-    });
+      peer.on('open', () => {
+        if (this.destroyed || this.peer !== peer) return;
+        this.reconnectAttempt = 0;
+        this.hostIdRetryCount = 0;
+        this.emitDiagnostics({
+          signalingState: 'open',
+          lastError: null,
+        });
+        if (this.role === 'host') {
+          this.emitDiagnostics({
+            phaseLabel: 'Sala aberta (aguardando leitores)',
+          });
+          this.callbacks.onStatusChange('connected');
+          this.startHostHeartbeat();
+        } else {
+          this.emitDiagnostics({
+            phaseLabel: `Procurando Host (${this.roomCode})...`,
+          });
+          this.callbacks.onStatusChange('connecting');
+          this.dialHost();
+        }
+      });
 
-    peer.on('error', (err) => {
-      if (this.destroyed || this.peer !== peer) return;
-      const errType = (err as { type?: string }).type ?? '';
-      if (errType === 'unavailable-id' && this.role === 'host') {
-        if (this.hostIdRetryCount < MAX_HOST_ID_RETRIES) {
-          this.hostIdRetryCount += 1;
-          const retryDelay = 1000 + this.hostIdRetryCount * 1000;
-          try {
-            peer.destroy();
-          } catch {
-            // ignore
-          }
-          if (this.peer === peer) {
-            this.peer = null;
-          }
-          this.callbacks.onStatusChange(
-            'reconnecting',
-            'Reabrindo sala como Host...',
-          );
-          if (this.hostIdRetryTimer !== null) {
-            window.clearTimeout(this.hostIdRetryTimer);
-          }
-          this.hostIdRetryTimer = window.setTimeout(() => {
-            this.hostIdRetryTimer = null;
-            this.start();
-          }, retryDelay);
+      peer.on('connection', (conn) => {
+        if (this.role !== 'host' || this.destroyed || this.peer !== peer) {
+          conn.close();
           return;
         }
-        this.callbacks.onHostIdInUse?.();
-        this.callbacks.onStatusChange(
-          'error',
-          `Esta sala (${this.roomCode}) já está ativa em outra aba ou dispositivo.`,
-        );
-        return;
-      }
-      if (errType === 'peer-unavailable' && this.role === 'guest') {
-        this.callbacks.onHostUnavailable?.();
-        this.callbacks.onStatusChange(
-          'reconnecting',
-          'Aguardando o Host da sala ficar disponível...',
-        );
-        this.scheduleReconnect();
-        return;
-      }
-      if (errType === 'network' || errType === 'server-error' || errType === 'socket-error') {
-        this.callbacks.onStatusChange('reconnecting', 'Oscilação de rede — reconectando...');
-        this.scheduleReconnect();
-        return;
-      }
-      this.callbacks.onStatusChange(
-        'error',
-        err.message || 'Falha na conexão P2P.',
-      );
+        this.attachGuestConnection(conn);
+      });
+
+      peer.on('disconnected', () => {
+        if (this.destroyed || this.peer !== peer || this.guestHalted) return;
+        this.emitDiagnostics({
+          signalingState: 'disconnected',
+          phaseLabel: 'Reconectando ao servidor...',
+          lastError: 'Signaling disconnected',
+        });
+        this.callbacks.onStatusChange('reconnecting');
+        this.tryImmediatePeerReconnect(peer);
+      });
+
+      peer.on('error', (err) => {
+        if (this.destroyed || this.peer !== peer) return;
+        const errType = (err as { type?: string }).type ?? '';
+        const errMsg = err.message || 'Falha na conexão P2P.';
+        const formattedError = errType ? `${errType}: ${errMsg}` : errMsg;
+
+        if (errType === 'unavailable-id' && this.role === 'host') {
+          if (this.hostIdRetryCount < MAX_HOST_ID_RETRIES) {
+            this.hostIdRetryCount += 1;
+            const retryDelay = 1000 + this.hostIdRetryCount * 1000;
+            try {
+              peer.destroy();
+            } catch {
+              // ignore
+            }
+            if (this.peer === peer) {
+              this.peer = null;
+            }
+            this.emitDiagnostics({
+              signalingState: 'connecting',
+              phaseLabel: 'Reabrindo sala como Host...',
+              lastError: formattedError,
+            });
+            this.callbacks.onStatusChange(
+              'reconnecting',
+              'Reabrindo sala como Host...',
+            );
+            if (this.hostIdRetryTimer !== null) {
+              window.clearTimeout(this.hostIdRetryTimer);
+            }
+            this.hostIdRetryTimer = window.setTimeout(() => {
+              this.hostIdRetryTimer = null;
+              this.start();
+            }, retryDelay);
+            return;
+          }
+          this.emitDiagnostics({
+            signalingState: 'error',
+            phaseLabel: 'Sala em uso',
+            lastError: formattedError,
+          });
+          this.callbacks.onHostIdInUse?.();
+          this.callbacks.onStatusChange(
+            'error',
+            `Esta sala (${this.roomCode}) já está ativa em outra aba ou dispositivo.`,
+          );
+          return;
+        }
+
+        if (errType === 'peer-unavailable' && this.role === 'guest') {
+          if (this.guestHalted) return;
+          this.sawPeerUnavailable = true;
+          this.callbacks.onHostUnavailable?.();
+          this.emitDiagnostics({
+            phaseLabel: `Procurando Host (${this.roomCode})...`,
+            lastError: formattedError,
+          });
+          this.callbacks.onStatusChange('connecting');
+          this.scheduleReconnect(3000);
+          return;
+        }
+
+        if (
+          errType === 'network' ||
+          errType === 'server-error' ||
+          errType === 'socket-error'
+        ) {
+          this.emitDiagnostics({
+            signalingState: 'disconnected',
+            phaseLabel: 'Oscilação de rede — reconectando...',
+            lastError: formattedError,
+          });
+          if (!this.guestHalted) {
+            this.callbacks.onStatusChange(
+              'reconnecting',
+              'Oscilação de rede — reconectando...',
+            );
+            this.scheduleReconnect();
+          }
+          return;
+        }
+
+        this.emitDiagnostics({
+          signalingState: 'error',
+          phaseLabel: 'Erro na conexão',
+          lastError: formattedError,
+        });
+        this.callbacks.onStatusChange('error', errMsg);
+      });
     });
   }
 
+  private tryImmediatePeerReconnect(peer: Peer): void {
+    const now = Date.now();
+    if (
+      now - this.lastImmediateReconnectAt >= IMMEDIATE_RECONNECT_COOLDOWN_MS &&
+      !peer.destroyed &&
+      peer.disconnected
+    ) {
+      this.lastImmediateReconnectAt = now;
+      try {
+        peer.reconnect();
+        return;
+      } catch {
+        // fallback to scheduled backoff
+      }
+    }
+    this.scheduleReconnect();
+  }
+
   private dialHost(): void {
-    if (this.destroyed || !this.peer || this.peer.destroyed) return;
-    if (this.hostConnection?.open) {
+    if (
+      this.destroyed ||
+      this.guestHalted ||
+      !this.peer ||
+      this.peer.destroyed
+    ) {
+      return;
+    }
+    if (this.hostConnection?.open && this.hasReceivedRoomState) {
       this.callbacks.onStatusChange('connected');
       return;
     }
 
     const hostPeerId = roomCodeToHostPeerId(this.roomCode);
     if (this.hostConnection) {
+      this.detachIceListeners(this.hostConnection);
       try {
         this.hostConnection.close();
       } catch {
         // ignore
       }
     }
+
+    this.hasReceivedRoomState = false;
+    this.startGuestConnectionTimeout();
+    this.emitDiagnostics({
+      iceState: 'new',
+      phaseLabel: 'Negociando conexão P2P...',
+    });
 
     const conn = this.peer.connect(hostPeerId, {
       reliable: true,
@@ -302,31 +752,138 @@ export class PeerJsRoomTransport implements RoomTransport {
 
     this.hostConnection = conn;
 
-    conn.on('open', () => {
+    const handleGuestIce = (state: IceState) => {
       if (this.destroyed || this.hostConnection !== conn) return;
-      this.reconnectAttempt = 0;
-      this.callbacks.onStatusChange('connected');
+      this.emitDiagnostics({ iceState: state });
+
+      if (state === 'checking' || state === 'new') {
+        if (!this.hasReceivedRoomState) {
+          this.emitDiagnostics({ phaseLabel: 'Negociando conexão P2P...' });
+        }
+        return;
+      }
+
+      if (state === 'connected' || state === 'completed') {
+        if (this.iceDisconnectTimer !== null) {
+          window.clearTimeout(this.iceDisconnectTimer);
+          this.iceDisconnectTimer = null;
+        }
+        return;
+      }
+
+      if (state === 'failed') {
+        this.failGuestConnection(
+          'Host offline ou rede bloqueando P2P (ICE failed).',
+          'ICE failed',
+        );
+        return;
+      }
+
+      if (state === 'disconnected') {
+        this.emitDiagnostics({
+          phaseLabel: 'Conexão P2P instável (ICE disconnected)...',
+          lastError: 'ICE disconnected',
+        });
+        this.callbacks.onStatusChange(
+          'reconnecting',
+          'Conexão P2P instável (ICE disconnected)...',
+        );
+        if (this.iceDisconnectTimer === null) {
+          this.iceDisconnectTimer = window.setTimeout(() => {
+            this.iceDisconnectTimer = null;
+            if (
+              !this.destroyed &&
+              this.hostConnection === conn &&
+              this.diagnostics.iceState === 'disconnected'
+            ) {
+              this.failGuestConnection(
+                'Host offline ou rede bloqueando P2P (ICE disconnected).',
+                'ICE disconnected',
+              );
+            }
+          }, ICE_DISCONNECTED_GRACE_MS);
+        }
+      }
+    };
+
+    this.attachIceListeners(conn, handleGuestIce);
+
+    conn.on('open', () => {
+      if (this.destroyed || this.hostConnection !== conn || this.guestHalted) {
+        return;
+      }
+      this.sawPeerUnavailable = false;
+      // Garante listener ICE mesmo se peerConnection só foi criado após connect()
+      this.attachIceListeners(conn, handleGuestIce);
+      this.emitDiagnostics({
+        phaseLabel: 'Sincronizando estado da sala...',
+      });
       this.sendMessage(conn, {
-        type: 'hello',
+        type: 'JOIN_REQUEST',
         peerId: this.localPeerId,
         nickname: this.nickname,
       });
-      this.startGuestHeartbeat();
+
+      if (this.joinRetryTimer !== null) {
+        window.clearTimeout(this.joinRetryTimer);
+      }
+      this.joinRetryTimer = window.setTimeout(() => {
+        this.joinRetryTimer = null;
+        if (
+          !this.destroyed &&
+          this.hostConnection === conn &&
+          conn.open &&
+          !this.hasReceivedRoomState &&
+          !this.guestHalted
+        ) {
+          this.sendMessage(conn, {
+            type: 'JOIN_REQUEST',
+            peerId: this.localPeerId,
+            nickname: this.nickname,
+          });
+        }
+      }, JOIN_RETRY_DELAY_MS);
     });
 
     conn.on('data', (raw) => {
+      if (this.destroyed || this.hostConnection !== conn) return;
       this.handleMessage(raw as P2PMessage, conn);
     });
 
     conn.on('close', () => {
-      if (this.destroyed || this.hostConnection !== conn) return;
-      this.callbacks.onStatusChange('reconnecting', 'Conexão com o Host perdida. Reconectando...');
-      this.scheduleReconnect();
+      if (this.destroyed || this.hostConnection !== conn || this.guestHalted) {
+        return;
+      }
+      this.detachIceListeners(conn);
+      if (this.hasReceivedRoomState) {
+        this.hasReceivedRoomState = false;
+        this.emitDiagnostics({
+          iceState: 'closed',
+          phaseLabel: 'Conexão com o Host perdida. Reconectando...',
+          lastError: 'DataChannel closed',
+        });
+        this.callbacks.onStatusChange(
+          'reconnecting',
+          'Conexão com o Host perdida. Reconectando...',
+        );
+        this.scheduleReconnect();
+      }
     });
 
-    conn.on('error', () => {
-      if (this.destroyed || this.hostConnection !== conn) return;
-      this.callbacks.onStatusChange('reconnecting', 'Erro no canal com o Host. Reconectando...');
+    conn.on('error', (err) => {
+      if (this.destroyed || this.hostConnection !== conn || this.guestHalted) {
+        return;
+      }
+      const errText =
+        err instanceof Error ? err.message : 'Erro no canal com o Host.';
+      this.emitDiagnostics({
+        phaseLabel: 'Erro no canal com o Host. Reconectando...',
+        lastError: errText,
+      });
+      this.callbacks.onStatusChange(
+        'reconnecting',
+        'Erro no canal com o Host. Reconectando...',
+      );
       this.scheduleReconnect();
     });
   }
@@ -336,7 +893,13 @@ export class PeerJsRoomTransport implements RoomTransport {
     const initialPeerId = metadata?.peerId || conn.peer;
     let resolvedPeerId = initialPeerId;
 
+    this.attachIceListeners(conn, (state) => {
+      if (this.destroyed) return;
+      this.emitDiagnostics({ iceState: state });
+    });
+
     const cleanupGuest = () => {
+      this.detachIceListeners(conn);
       const activeConn = this.guestConnections.get(resolvedPeerId);
       if (activeConn && activeConn !== conn) return;
       if (this.guestConnections.delete(resolvedPeerId)) {
@@ -350,21 +913,25 @@ export class PeerJsRoomTransport implements RoomTransport {
         conn.close();
         return;
       }
+      this.attachIceListeners(conn, (state) => {
+        if (this.destroyed) return;
+        this.emitDiagnostics({ iceState: state });
+      });
       this.guestConnections.set(resolvedPeerId, conn);
       this.lastPongByPeer.set(resolvedPeerId, Date.now());
     });
 
     conn.on('data', (raw) => {
       const msg = raw as P2PMessage;
-      if (msg?.type === 'hello') {
-        if (msg.peerId !== resolvedPeerId) {
+      if (msg?.type === 'JOIN_REQUEST' || msg?.type === 'hello') {
+        if (msg.peerId && msg.peerId !== resolvedPeerId) {
           this.guestConnections.delete(resolvedPeerId);
           this.lastPongByPeer.delete(resolvedPeerId);
           resolvedPeerId = msg.peerId;
         }
         this.guestConnections.set(resolvedPeerId, conn);
         this.lastPongByPeer.set(resolvedPeerId, Date.now());
-        this.callbacks.onPeerJoin?.(resolvedPeerId, msg.nickname);
+        this.callbacks.onPeerJoin?.(resolvedPeerId, msg.nickname || 'Leitor');
         return;
       }
       if (msg?.type === 'pong') {
@@ -394,8 +961,29 @@ export class PeerJsRoomTransport implements RoomTransport {
           this.lastPongByPeer.set(resolvedGuestId, Date.now());
         }
         break;
+      case 'ROOM_STATE':
       case 'state-sync':
         if (this.role === 'guest') {
+          this.clearGuestTimers();
+          const wasConnected = this.hasReceivedRoomState;
+          this.hasReceivedRoomState = true;
+          this.sawPeerUnavailable = false;
+          this.guestHalted = false;
+          this.reconnectAttempt = 0;
+          if (!wasConnected) {
+            this.emitDiagnostics({
+              iceState:
+                this.diagnostics.iceState === 'idle' ||
+                this.diagnostics.iceState === 'new' ||
+                this.diagnostics.iceState === 'checking'
+                  ? 'connected'
+                  : this.diagnostics.iceState,
+              phaseLabel: 'Conectado ao Host',
+              lastError: null,
+            });
+            this.callbacks.onStatusChange('connected');
+            this.startGuestHeartbeat();
+          }
           this.callbacks.onStateSync?.(msg.state);
         }
         break;
@@ -510,7 +1098,10 @@ export class PeerJsRoomTransport implements RoomTransport {
       }
       case 'chat-send': {
         if (this.role !== 'host') break;
-        const cleaned = typeof msg.text === 'string' ? msg.text.trim().slice(0, MAX_CHAT_LENGTH) : '';
+        const cleaned =
+          typeof msg.text === 'string'
+            ? msg.text.trim().slice(0, MAX_CHAT_LENGTH)
+            : '';
         if (!cleaned) break;
         this.callbacks.onRemoteChatSend?.(
           resolvedGuestId ?? msg.peerId,
@@ -547,6 +1138,7 @@ export class PeerJsRoomTransport implements RoomTransport {
       for (const [peerId, conn] of Array.from(this.guestConnections.entries())) {
         const lastPong = this.lastPongByPeer.get(peerId) ?? now;
         if (!conn.open || now - lastPong > HEARTBEAT_TIMEOUT_MS) {
+          this.detachIceListeners(conn);
           this.guestConnections.delete(peerId);
           this.lastPongByPeer.delete(peerId);
           try {
@@ -579,9 +1171,10 @@ export class PeerJsRoomTransport implements RoomTransport {
     }
   }
 
-  private scheduleReconnect(): void {
-    if (this.destroyed || this.reconnectTimer !== null) return;
-    const delay = Math.min(1000 * 2 ** this.reconnectAttempt, 10000);
+  private scheduleReconnect(explicitDelayMs?: number): void {
+    if (this.destroyed || this.guestHalted || this.reconnectTimer !== null) return;
+    const delay =
+      explicitDelayMs ?? Math.min(1000 * 2 ** this.reconnectAttempt, 10000);
     this.reconnectAttempt += 1;
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
@@ -590,7 +1183,7 @@ export class PeerJsRoomTransport implements RoomTransport {
   }
 
   reconnect(): void {
-    if (this.destroyed) return;
+    if (this.destroyed || this.guestHalted) return;
     if (this.hostIdRetryTimer !== null) return;
     if (!this.peer || this.peer.destroyed) {
       this.start();
@@ -603,15 +1196,99 @@ export class PeerJsRoomTransport implements RoomTransport {
         // ignore
       }
     }
-    if (this.role === 'guest' && (!this.hostConnection || !this.hostConnection.open)) {
+    if (
+      this.role === 'guest' &&
+      (!this.hostConnection || !this.hostConnection.open || !this.hasReceivedRoomState)
+    ) {
       this.dialHost();
     }
   }
 
+  forceReconnect(): void {
+    if (this.destroyed) return;
+    this.guestHalted = false;
+    this.reconnectAttempt = 0;
+    this.hostIdRetryCount = 0;
+    this.hasReceivedRoomState = false;
+    this.sawPeerUnavailable = false;
+    this.clearGuestTimers();
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.hostIdRetryTimer !== null) {
+      window.clearTimeout(this.hostIdRetryTimer);
+      this.hostIdRetryTimer = null;
+    }
+    if (this.hostConnection) {
+      this.detachIceListeners(this.hostConnection);
+      try {
+        this.hostConnection.close();
+      } catch {
+        // ignore
+      }
+      this.hostConnection = null;
+    }
+
+    if (!this.peer || this.peer.destroyed) {
+      this.start();
+      return;
+    }
+
+    if (this.peer.disconnected) {
+      this.emitDiagnostics({
+        signalingState: 'connecting',
+        phaseLabel: 'Conectando ao servidor...',
+        lastError: null,
+      });
+      this.callbacks.onStatusChange('connecting');
+      if (this.role === 'guest') {
+        this.startGuestConnectionTimeout();
+      }
+      try {
+        this.peer.reconnect();
+        return;
+      } catch {
+        this.start();
+        return;
+      }
+    }
+
+    if (this.role === 'guest') {
+      if (this.peer.open) {
+        this.emitDiagnostics({
+          phaseLabel: `Procurando Host (${this.roomCode})...`,
+          lastError: null,
+        });
+        this.callbacks.onStatusChange('connecting');
+        this.dialHost();
+      } else {
+        this.start();
+      }
+    } else if (this.peer.open) {
+      this.emitDiagnostics({
+        signalingState: 'open',
+        phaseLabel: 'Sala aberta (aguardando leitores)',
+        lastError: null,
+      });
+      this.callbacks.onStatusChange('connected');
+    } else {
+      this.start();
+    }
+  }
+
+  sendStateToPeer(peerId: string, state: SharedRoomState): void {
+    if (this.role !== 'host' || this.destroyed) return;
+    this.sendMessage(this.guestConnections.get(peerId), {
+      type: 'ROOM_STATE',
+      state,
+    });
+  }
+
   broadcastState(state: SharedRoomState): void {
-    if (this.role !== 'host') return;
+    if (this.role !== 'host' || this.destroyed) return;
     for (const conn of this.guestConnections.values()) {
-      this.sendMessage(conn, { type: 'state-sync', state });
+      this.sendMessage(conn, { type: 'ROOM_STATE', state });
     }
   }
 
@@ -783,7 +1460,9 @@ export class PeerJsRoomTransport implements RoomTransport {
 
   destroy(): void {
     this.destroyed = true;
+    this.startGeneration += 1;
     this.stopHeartbeat();
+    this.clearGuestTimers();
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -793,6 +1472,7 @@ export class PeerJsRoomTransport implements RoomTransport {
       this.hostIdRetryTimer = null;
     }
     if (this.hostConnection) {
+      this.detachIceListeners(this.hostConnection);
       try {
         this.hostConnection.close();
       } catch {
@@ -801,6 +1481,7 @@ export class PeerJsRoomTransport implements RoomTransport {
       this.hostConnection = null;
     }
     for (const conn of this.guestConnections.values()) {
+      this.detachIceListeners(conn);
       try {
         conn.close();
       } catch {

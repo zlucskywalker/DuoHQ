@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Bookmark, Check, Copy, Loader2, MessageSquare, X } from 'lucide-react';
+import { Bookmark, Check, CheckCircle2, Copy, Loader2, MessageSquare, RefreshCw, WifiOff, X } from 'lucide-react';
 import { DocumentSourcePicker } from '@/components/DocumentSourcePicker';
 import { EditionDrawer } from '@/components/EditionDrawer';
 import { HomeScreen } from '@/components/HomeScreen';
@@ -326,6 +326,7 @@ export function App() {
         roomCode={room.roomCode}
         role={room.role}
         connectionStatus={room.connectionStatus}
+        diagnostics={room.diagnostics}
         participants={participants}
         readingMode={readingMode}
         hasDocument={Boolean(room.activeDocument)}
@@ -341,6 +342,7 @@ export function App() {
         onLeave={handleLeaveRoom}
         onCopyInvite={handleCopyInvite}
         onCopyProgressLink={handleCopyProgressLink}
+        onRetryConnection={room.retryConnection}
         onModeChange={room.setReadingMode}
         onOpenDocumentPicker={() => setShowPickerModal(true)}
         onToggleEditions={handleToggleEditions}
@@ -419,8 +421,27 @@ export function App() {
         <main className="h-full w-full flex flex-col items-center justify-center px-6 pt-16 pb-10 reader-paper-grain overflow-y-auto">
           <div className="w-full max-w-md bg-[#161920] border border-white/[0.08] rounded-2xl p-6 sm:p-7 space-y-6 shadow-2xl">
             <div className="text-center space-y-2">
-              <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#8f96a6]">
-                {room.role === 'host' ? 'Sua sala está aberta' : 'Sala conectada'}
+              <p
+                id="lobby-status-eyebrow"
+                className={`font-mono text-[11px] uppercase tracking-[0.18em] ${
+                  room.connectionStatus === 'error'
+                    ? 'text-[#fca5a5]'
+                    : room.connectionStatus === 'connected'
+                      ? 'text-[#4ade80]'
+                      : 'text-[#e2a856]'
+                }`}
+              >
+                {room.role === 'host'
+                  ? room.connectionStatus === 'connected'
+                    ? 'Sua sala está aberta'
+                    : room.connectionStatus === 'error'
+                      ? 'Falha na conexão'
+                      : room.diagnostics.phaseLabel
+                  : room.connectionStatus === 'connected'
+                    ? 'Sala conectada'
+                    : room.connectionStatus === 'error'
+                      ? 'Conexão não estabelecida'
+                      : 'Conectando à sala'}
               </p>
               <p className="font-mono text-3xl font-semibold tracking-wider text-[#f4f5f8]">
                 {room.roomCode}
@@ -443,6 +464,27 @@ export function App() {
                 </button>
               </div>
             )}
+
+            {room.role === 'host' &&
+              room.connectionStatus === 'error' &&
+              !room.hostIdInUse && (
+                <div className="rounded-xl bg-[#2a1517] border border-[#ef4444]/30 px-4 py-3 space-y-2.5 text-xs text-[#fca5a5]">
+                  <p className="leading-relaxed">
+                    {room.errorMessage ||
+                      room.diagnostics.lastError ||
+                      'Não foi possível conectar ao servidor P2P.'}
+                  </p>
+                  <button
+                    id="retry-connection-btn"
+                    type="button"
+                    onClick={room.retryConnection}
+                    className="w-full h-9 rounded-lg bg-[#e2a856] hover:bg-[#eab66b] text-[#0f1115] font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Tentar reconectar
+                  </button>
+                </div>
+              )}
 
             <button
               id="lobby-copy-invite-btn"
@@ -479,18 +521,62 @@ export function App() {
                 onPickLocalFiles={(files) => void room.selectLocalFiles(files)}
                 onLoadDriveLink={room.loadFromGoogleDrive}
               />
+            ) : room.connectionStatus === 'error' ? (
+              <div id="guest-connection-error" className="py-3 text-center space-y-3.5">
+                <div className="h-10 w-10 rounded-full bg-[#ef4444]/12 border border-[#ef4444]/25 flex items-center justify-center mx-auto text-[#fca5a5]">
+                  <WifiOff className="h-5 w-5" />
+                </div>
+                <div className="space-y-1.5">
+                  <p className="text-sm font-medium text-[#fca5a5]">
+                    Não foi possível conectar ao Host
+                  </p>
+                  <p className="text-xs text-[#a0a7b5] leading-relaxed">
+                    {room.errorMessage ||
+                      room.diagnostics.lastError ||
+                      'Host offline ou rede bloqueando P2P (ICE failed).'}
+                  </p>
+                </div>
+                <button
+                  id="retry-connection-btn"
+                  type="button"
+                  onClick={room.retryConnection}
+                  className="w-full h-10 rounded-xl bg-[#e2a856] hover:bg-[#eab66b] text-[#0f1115] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Tentar reconectar
+                </button>
+                <button
+                  id="claim-host-btn"
+                  type="button"
+                  onClick={room.claimHostRoom}
+                  className="w-full h-10 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] text-[#e8eaef] text-xs font-medium transition-colors cursor-pointer"
+                >
+                  Assumir como Host desta sala
+                </button>
+              </div>
+            ) : room.connectionStatus === 'connected' ? (
+              <div className="py-4 text-center space-y-2.5">
+                <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4ade80]">
+                  <CheckCircle2 className="h-4 w-4" />
+                  Conectado ao Host
+                </div>
+                <p className="text-sm text-[#e8eaef]">
+                  Aguardando o Host escolher o arquivo
+                </p>
+                <p className="text-xs text-[#8f96a6]">
+                  Arquivos locais chegam via P2P (blocos de 64 KB); links do
+                  Google Drive são baixados direto em paralelo.
+                </p>
+              </div>
             ) : (
-              <div className="py-4 text-center space-y-3">
+              <div id="guest-connecting-status" className="py-4 text-center space-y-3">
                 <Loader2 className="h-5 w-5 text-[#e2a856] animate-spin mx-auto" />
                 <div className="space-y-1.5">
-                  <p className="text-sm text-[#e8eaef]">
-                    {room.hostUnavailable
-                      ? 'Aguardando o Host da sala'
-                      : 'Aguardando o Host escolher o arquivo'}
+                  <p id="guest-phase-label" className="text-sm text-[#e8eaef]">
+                    {room.diagnostics.phaseLabel}
                   </p>
                   <p className="text-xs text-[#8f96a6]">
-                    Arquivos locais chegam via P2P (blocos de 64 KB); links do
-                    Google Drive são baixados direto em paralelo.
+                    Aguardando resposta direta (WebRTC / {room.diagnostics.iceTransportMode}).
                   </p>
                 </div>
                 {room.hostUnavailable && (

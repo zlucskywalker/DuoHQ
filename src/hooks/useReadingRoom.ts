@@ -15,6 +15,7 @@ import {
 import type {
   ActiveDocumentMeta,
   ChatMessage,
+  ConnectionDiagnostics,
   ConnectionStatus,
   DriveDocumentPayload,
   PlaylistItem,
@@ -106,6 +107,14 @@ export function useReadingRoom() {
   const [pendingLocalResume, setPendingLocalResume] = useState<PendingLocalResume | null>(null);
 
   const localPeerIdRef = useRef<string>(generateId('p'));
+  const [diagnostics, setDiagnostics] = useState<ConnectionDiagnostics>(() => ({
+    localPeerId: localPeerIdRef.current,
+    signalingState: 'idle',
+    iceState: 'idle',
+    iceTransportMode: 'STUN',
+    phaseLabel: 'Preparando conexão...',
+    lastError: null,
+  }));
   const roleRef = useRef<RoomRole | null>(null);
   const roomCodeRef = useRef<string>('');
   const transportRef = useRef<RoomTransport | null>(null);
@@ -349,6 +358,14 @@ export function useReadingRoom() {
     setHostUnavailable(false);
     setHostIdInUse(false);
     setPendingLocalResume(null);
+    setDiagnostics({
+      localPeerId: localPeerIdRef.current,
+      signalingState: 'idle',
+      iceState: 'idle',
+      iceTransportMode: 'STUN',
+      phaseLabel: 'Preparando conexão...',
+      lastError: null,
+    });
   }, [cancelPendingDriveDownload, replaceActiveDocument]);
 
   const openHostLocalEdition = useCallback(
@@ -986,6 +1003,9 @@ export function useReadingRoom() {
               setHostIdInUse(false);
             }
           },
+          onDiagnosticsChange(nextDiagnostics) {
+            setDiagnostics(nextDiagnostics);
+          },
           onHostUnavailable() {
             setHostUnavailable(true);
           },
@@ -1007,6 +1027,11 @@ export function useReadingRoom() {
                 connectedAt: Date.now(),
               },
             });
+
+            // Garante resposta imediata de ROOM_STATE mesmo se o participante já estava na lista
+            if (roomStateRef.current) {
+              transport.sendStateToPeer(peerId, roomStateRef.current);
+            }
 
             // Para documentos do Drive, envia apenas o controle DOCUMENT_FROM_DRIVE com a página atual
             if (currentDocMeta?.source === 'drive' && hostDriveDocRef.current) {
@@ -1368,17 +1393,33 @@ export function useReadingRoom() {
     [appendChatMessage, nickname],
   );
 
-  // Reconexão automática mobile quando o usuário retorna à aba/app
+  const retryConnection = useCallback(() => {
+    setErrorMessage(null);
+    setHostUnavailable(false);
+    transportRef.current?.forceReconnect();
+  }, []);
+
+  // Reconexão automática mobile (Safari / retorno do WhatsApp / volta de rede)
   useEffect(() => {
     if (!inRoom) return;
-    const handleVisibility = () => {
+    const handleResume = () => {
       if (document.visibilityState === 'visible') {
         transportRef.current?.reconnect();
       }
     };
-    document.addEventListener('visibilitychange', handleVisibility);
+    const handlePageShow = () => {
+      transportRef.current?.reconnect();
+    };
+    const handleOnline = () => {
+      transportRef.current?.reconnect();
+    };
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('pageshow', handlePageShow);
+    window.addEventListener('online', handleOnline);
     return () => {
-      document.removeEventListener('visibilitychange', handleVisibility);
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('pageshow', handlePageShow);
+      window.removeEventListener('online', handleOnline);
     };
   }, [inRoom]);
 
@@ -1425,6 +1466,7 @@ export function useReadingRoom() {
     setNickname,
     localPeerId: localPeerIdRef.current,
     connectionStatus,
+    diagnostics,
     errorMessage,
     documentError,
     setDocumentError,
@@ -1448,6 +1490,7 @@ export function useReadingRoom() {
     switchToGuestRoom,
     leaveRoom,
     forgetHostedRoom,
+    retryConnection,
     selectLocalFile,
     selectLocalFiles,
     loadFromGoogleDrive,
