@@ -148,11 +148,19 @@ export interface SharedRoomState {
   lastTurnDirection: VoteDirection | null;
 }
 
+export interface VoterInfo {
+  id: string;
+  nickname: string;
+  isLocal: boolean;
+}
+
 export interface VotingSummary {
   participantCount: number;
   downloadingCount: number;
   nextVotes: number;
   prevVotes: number;
+  nextVoters: VoterInfo[];
+  prevVoters: VoterInfo[];
   localVote: VoteDirection | null;
   isSplit: boolean;
   canVotePrev: boolean;

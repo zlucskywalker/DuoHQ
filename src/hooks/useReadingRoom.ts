@@ -1755,6 +1755,8 @@ export function useReadingRoom() {
         downloadingCount: 0,
         nextVotes: 0,
         prevVotes: 0,
+        nextVoters: [],
+        prevVoters: [],
         localVote: null,
         isSplit: false,
         canVotePrev: false,

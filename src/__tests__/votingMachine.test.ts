@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ActiveDocumentMeta, Participant } from '@/types/room';
 import {
   createInitialRoomState,
+  formatVoterNames,
   getVotingSummary,
   roomStateReducer,
 } from '@/utils/votingMachine';
@@ -395,5 +396,81 @@ describe('votingMachine', () => {
     summary = getVotingSummary(state, HOST.id);
     expect(summary.hasNextEdition).toBe(false);
     expect(summary.canVoteNext).toBe(false);
+  });
+
+  it('populates nextVoters and prevVoters with isLocal, separates split votes, excludes downloading, and clears after turn', () => {
+    const guest3: Participant = {
+      id: 'guest-3',
+      nickname: 'Ana',
+      isHost: false,
+      connectedAt: 3000,
+    };
+    let state = createInitialRoomState({ roomCode: 'DUO-4444', host: HOST });
+    state = roomStateReducer(state, { type: 'SET_DOCUMENT', document: DOC, initialPage: 2 });
+    state = roomStateReducer(state, { type: 'ADD_PARTICIPANT', participant: GUEST });
+    state = roomStateReducer(state, { type: 'ADD_PARTICIPANT', participant: guest3 });
+
+    // Host votes next, Guest votes prev
+    state = roomStateReducer(state, { type: 'TOGGLE_VOTE', participantId: HOST.id, direction: 'next' });
+    state = roomStateReducer(state, { type: 'TOGGLE_VOTE', participantId: GUEST.id, direction: 'prev' });
+
+    const splitSummary = getVotingSummary(state, HOST.id);
+    expect(splitSummary.nextVoters).toEqual([
+      { id: HOST.id, nickname: 'Mara', isLocal: true },
+    ]);
+    expect(splitSummary.prevVoters).toEqual([
+      { id: GUEST.id, nickname: 'Tomás', isLocal: false },
+    ]);
+
+    // Downloading participant is excluded from voter list
+    state = roomStateReducer(state, {
+      type: 'SET_PARTICIPANT_STATUS',
+      participantId: GUEST.id,
+      status: 'downloading',
+    });
+    const downloadingSummary = getVotingSummary(state, HOST.id);
+    expect(downloadingSummary.prevVoters).toEqual([]);
+    expect(downloadingSummary.nextVoters).toEqual([
+      { id: HOST.id, nickname: 'Mara', isLocal: true },
+    ]);
+
+    // Unanimous turn clears voter lists
+    state = roomStateReducer(state, { type: 'TOGGLE_VOTE', participantId: guest3.id, direction: 'next' });
+    expect(state.currentPage).toBe(3);
+    const afterTurn = getVotingSummary(state, HOST.id);
+    expect(afterTurn.nextVoters).toEqual([]);
+    expect(afterTurn.prevVoters).toEqual([]);
+  });
+
+  it('formats voter names cleanly for 0, 1, 2, and 3+ voters with local user first', () => {
+    expect(formatVoterNames([])).toBe('');
+    expect(formatVoterNames([{ id: '1', nickname: 'Ana', isLocal: false }])).toBe('Ana');
+    expect(formatVoterNames([{ id: '1', nickname: 'Mara', isLocal: true }])).toBe('Você');
+    expect(
+      formatVoterNames([
+        { id: '2', nickname: 'Tomás', isLocal: false },
+        { id: '1', nickname: 'Mara', isLocal: true },
+      ]),
+    ).toBe('Você e Tomás');
+    expect(
+      formatVoterNames(
+        [
+          { id: '2', nickname: 'Ana', isLocal: false },
+          { id: '3', nickname: 'Bia', isLocal: false },
+          { id: '1', nickname: 'Mara', isLocal: true },
+        ],
+        2,
+      ),
+    ).toBe('Você, Ana +1');
+    expect(
+      formatVoterNames(
+        [
+          { id: '2', nickname: 'Ana', isLocal: false },
+          { id: '3', nickname: 'Bia', isLocal: false },
+          { id: '4', nickname: 'Leo', isLocal: false },
+        ],
+        1,
+      ),
+    ).toBe('Ana +2');
   });
 });

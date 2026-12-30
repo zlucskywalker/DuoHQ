@@ -15,6 +15,7 @@ import { ArrowRight, Bookmark, ChevronLeft, ChevronRight, ListOrdered, RotateCcw
 import type { ParsedDocument } from '@/services/parsers';
 import type { RoomRole, VoteDirection, VotingSummary } from '@/types/room';
 import { classifyTapZone, isShortTap } from '@/utils/gestureMath';
+import { formatVoterNames } from '@/utils/votingMachine';
 
 export interface ReaderHandle {
   zoomIn: () => void;
@@ -402,6 +403,11 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
       ? parsedDoc.imageUrls?.[currentPage - 1]
       : undefined;
 
+  const nextVoterLabel = formatVoterNames(votingSummary.nextVoters, 2);
+  const prevVoterLabel = formatVoterNames(votingSummary.prevVoters, 2);
+  const nextEdgeVoterLabel = formatVoterNames(votingSummary.nextVoters, 1);
+  const prevEdgeVoterLabel = formatVoterNames(votingSummary.prevVoters, 1);
+
   // Texto compacto de status de votação
   let statusBadgeText: string | null = null;
   let statusTone: 'amber' | 'split' | 'sage' = 'amber';
@@ -411,15 +417,18 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
       turnPulse === 'next' ? 'Avançou por unanimidade' : 'Voltou por unanimidade';
     statusTone = 'sage';
   } else if (votingSummary.isSplit) {
-    statusBadgeText = `Dividido • ← ${votingSummary.prevVotes} | ${votingSummary.nextVotes} →`;
+    statusBadgeText = `← ${prevEdgeVoterLabel || votingSummary.prevVotes} | ${nextEdgeVoterLabel || votingSummary.nextVotes} →`;
     statusTone = 'split';
   } else if (votingSummary.leadingDirection === 'next') {
-    statusBadgeText = votingSummary.isNextEditionVote
-      ? `Próx. edição ${votingSummary.nextVotes}/${votingSummary.participantCount}`
-      : `Avançar ${votingSummary.nextVotes}/${votingSummary.participantCount}`;
+    const action = votingSummary.isNextEditionVote ? 'próx. edição' : 'avançar';
+    statusBadgeText = nextVoterLabel
+      ? `${nextVoterLabel}: ${action} (${votingSummary.nextVotes}/${votingSummary.participantCount})`
+      : `${votingSummary.isNextEditionVote ? 'Próx. edição' : 'Avançar'} ${votingSummary.nextVotes}/${votingSummary.participantCount}`;
     statusTone = 'amber';
   } else if (votingSummary.leadingDirection === 'prev') {
-    statusBadgeText = `Voltar ${votingSummary.prevVotes}/${votingSummary.participantCount}`;
+    statusBadgeText = prevVoterLabel
+      ? `${prevVoterLabel}: voltar (${votingSummary.prevVotes}/${votingSummary.participantCount})`
+      : `Voltar ${votingSummary.prevVotes}/${votingSummary.participantCount}`;
     statusTone = 'amber';
   }
 
@@ -542,6 +551,14 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
           <span className="font-mono text-[10px] font-semibold">
             {votingSummary.prevVotes}/{votingSummary.participantCount}
           </span>
+          {!turnPulse && prevEdgeVoterLabel && (
+            <span
+              id="prev-edge-voter-name"
+              className="max-w-[74px] sm:max-w-[110px] truncate text-[10px] font-medium leading-tight text-[#f3c677]"
+            >
+              {prevEdgeVoterLabel}
+            </span>
+          )}
         </div>
       </div>
 
@@ -569,6 +586,14 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
           <span className="font-mono text-[10px] font-semibold">
             {votingSummary.nextVotes}/{votingSummary.participantCount}
           </span>
+          {!turnPulse && nextEdgeVoterLabel && (
+            <span
+              id="next-edge-voter-name"
+              className="max-w-[74px] sm:max-w-[110px] truncate text-[10px] font-medium leading-tight text-[#f3c677]"
+            >
+              {nextEdgeVoterLabel}
+            </span>
+          )}
         </div>
       </div>
 
@@ -643,7 +668,8 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
               <span className="h-3 w-px bg-white/[0.14] shrink-0" />
               <span
                 id="voting-status-pill"
-                className={`font-mono text-[11px] font-medium whitespace-nowrap ${
+                title={statusBadgeText}
+                className={`max-w-[205px] sm:max-w-[340px] truncate font-mono text-[11px] font-medium whitespace-nowrap ${
                   statusTone === 'sage'
                     ? 'text-[#4ade80]'
                     : statusTone === 'split'

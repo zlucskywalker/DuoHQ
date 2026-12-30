@@ -7,6 +7,7 @@ import type {
   RoomSourceType,
   SharedRoomState,
   VoteDirection,
+  VoterInfo,
   VotingSummary,
 } from '@/types/room';
 
@@ -406,6 +407,25 @@ export function roomStateReducer(
   }
 }
 
+export function formatVoterNames(voters: VoterInfo[], maxNames = 2): string {
+  if (voters.length === 0) return '';
+  // Coloca o usuário local primeiro quando houver múltiplos votantes ("Você e Ana")
+  const ordered =
+    voters.length > 1
+      ? [...voters].sort((a, b) => Number(b.isLocal) - Number(a.isLocal))
+      : voters;
+  const labels = ordered.map((v) =>
+    v.isLocal ? 'Você' : v.nickname.trim() || 'Leitor',
+  );
+  if (labels.length === 1) return labels[0];
+  if (labels.length <= maxNames) {
+    return `${labels.slice(0, -1).join(', ')} e ${labels[labels.length - 1]}`;
+  }
+  const shown = labels.slice(0, Math.max(1, maxNames));
+  const extra = labels.length - shown.length;
+  return `${shown.join(', ')} +${extra}`;
+}
+
 export function getVotingSummary(
   state: SharedRoomState,
   localPeerId: string,
@@ -413,11 +433,24 @@ export function getVotingSummary(
   const eligible = getEligibleVoters(state.participants);
   let nextVotes = 0;
   let prevVotes = 0;
+  const nextVoters: VoterInfo[] = [];
+  const prevVoters: VoterInfo[] = [];
 
   for (const participant of eligible) {
     const vote = state.votes[participant.id];
-    if (vote === 'next') nextVotes += 1;
-    if (vote === 'prev') prevVotes += 1;
+    const info: VoterInfo = {
+      id: participant.id,
+      nickname: participant.nickname,
+      isLocal: participant.id === localPeerId,
+    };
+    if (vote === 'next') {
+      nextVotes += 1;
+      nextVoters.push(info);
+    }
+    if (vote === 'prev') {
+      prevVotes += 1;
+      prevVoters.push(info);
+    }
   }
 
   const isSplit = nextVotes > 0 && prevVotes > 0;
@@ -444,6 +477,8 @@ export function getVotingSummary(
     downloadingCount: state.participants.length - eligible.length,
     nextVotes,
     prevVotes,
+    nextVoters,
+    prevVoters,
     localVote: localEligible ? state.votes[localPeerId] ?? null : null,
     isSplit,
     canVotePrev: localEligible && state.totalPages > 0 && state.currentPage > 1,
