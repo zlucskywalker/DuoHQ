@@ -117,7 +117,10 @@ export function PageNavigator({
     <div className="w-screen h-dvh bg-[#0f1115] pt-16 pb-28 overflow-y-auto overflow-x-hidden safe-x">
       <div className="max-w-5xl mx-auto px-4 sm:px-6 space-y-6">
         <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.08] pb-4">
-          <div className="space-y-1">
+          <div className="space-y-1 min-w-0">
+            <p className="text-xs font-mono text-[#e2a856]/90 truncate max-w-full">
+              {parsedDoc.name}
+            </p>
             <h2
               className="text-xl sm:text-2xl font-medium text-[#f4f5f8]"
               style={{ fontFamily: 'var(--font-display)' }}

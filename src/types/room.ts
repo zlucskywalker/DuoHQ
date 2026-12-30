@@ -92,6 +92,25 @@ export interface FirebaseParticipantRecord {
   joinedAt: number;
 }
 
+export interface FirebaseKickedRecord {
+  name: string;
+  kickedAt: number;
+  kickedBy: string;
+}
+
+export interface KickedParticipant {
+  id: string;
+  nickname: string;
+  kickedAt: number;
+  kickedBy: string;
+}
+
+export interface HostChangeInfo {
+  previousHostId: string | null;
+  newHostId: string;
+  newHostName?: string;
+}
+
 export interface FirebaseRoomRecord {
   hostId: string;
   createdAt: number;
@@ -104,13 +123,16 @@ export interface FirebaseRoomRecord {
   lastTurnDirection?: VoteDirection | null;
   source?: FirebaseRoomSource | null;
   participants?: Record<string, FirebaseParticipantRecord>;
+  kicked?: Record<string, FirebaseKickedRecord>;
   messages?: Record<string, ChatMessage>;
 }
 
 export interface SharedRoomState {
   roomCode: string;
   hostId: string;
+  createdAt?: number;
   participants: Participant[];
+  kickedParticipants?: KickedParticipant[];
   activeDocument: ActiveDocumentMeta | null;
   sourceType?: RoomSourceType;
   driveFolderId?: string;

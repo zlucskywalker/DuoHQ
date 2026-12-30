@@ -3,7 +3,9 @@ import {
   Bookmark,
   Check,
   CheckCircle2,
+  ChevronRight,
   Copy,
+  Crown,
   Loader2,
   MessageSquare,
   RefreshCw,
@@ -16,6 +18,7 @@ import { HomeScreen } from '@/components/HomeScreen';
 import { PageNavigator } from '@/components/PageNavigator';
 import { Reader, type ReaderHandle } from '@/components/Reader';
 import { RoomChat } from '@/components/RoomChat';
+import { RoomPanel } from '@/components/RoomPanel';
 import { RoomTopBar } from '@/components/RoomTopBar';
 import { TransferOverlay } from '@/components/TransferOverlay';
 import { useReadingRoom } from '@/hooks/useReadingRoom';
@@ -96,9 +99,11 @@ export function App() {
   const [hudVisible, setHudVisible] = useState(true);
   const [showPickerModal, setShowPickerModal] = useState(false);
   const [inviteCopied, setInviteCopied] = useState(false);
+  const [codeCopied, setCodeCopied] = useState(false);
   const [zoomScale, setZoomScale] = useState(1);
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [isEditionsOpen, setIsEditionsOpen] = useState(false);
+  const [isRoomPanelOpen, setIsRoomPanelOpen] = useState(false);
   const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [chatToast, setChatToast] = useState<{ sender: string; text: string } | null>(null);
   const [progressToast, setProgressToast] = useState<string | null>(null);
@@ -149,6 +154,7 @@ export function App() {
     room.roomState?.readingMode === 'scroll' ||
     isChatOpen ||
     isEditionsOpen ||
+    isRoomPanelOpen ||
     hudVisible;
 
   useEffect(() => {
@@ -158,6 +164,7 @@ export function App() {
       setZoomScale(1);
       setIsChatOpen(false);
       setIsEditionsOpen(false);
+      setIsRoomPanelOpen(false);
       setUnreadChatCount(0);
       setChatToast(null);
       setProgressToast(null);
@@ -172,6 +179,19 @@ export function App() {
       }
     }
   }, [room.inRoom]);
+
+  useEffect(() => {
+    if (room.role !== 'host') {
+      setShowPickerModal(false);
+    }
+  }, [room.role]);
+
+  useEffect(() => {
+    if (!room.inRoom && room.wasKicked) {
+      setInvitedRoomCode(null);
+      setSavedUrlBookmark(null);
+    }
+  }, [room.inRoom, room.wasKicked]);
 
   useEffect(() => {
     if (isChatOpen) {
@@ -242,6 +262,16 @@ export function App() {
     return ok;
   };
 
+  const handleCopyRoomCode = async (): Promise<boolean> => {
+    if (!room.roomCode) return false;
+    const ok = await copyText(room.roomCode);
+    if (ok) {
+      setCodeCopied(true);
+      window.setTimeout(() => setCodeCopied(false), 1800);
+    }
+    return ok;
+  };
+
   const handleCopyProgressLink = () => {
     if (!progressBookmark) return;
     const url = buildProgressUrl(progressBookmark);
@@ -265,8 +295,24 @@ export function App() {
   const handleToggleChat = () => {
     setIsChatOpen((prev) => {
       const next = !prev;
-      if (next && typeof window !== 'undefined' && window.innerWidth < 1024) {
-        setIsEditionsOpen(false);
+      if (next) {
+        setIsRoomPanelOpen(false);
+        if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+          setIsEditionsOpen(false);
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleToggleRoomPanel = () => {
+    setIsRoomPanelOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setIsChatOpen(false);
+        if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+          setIsEditionsOpen(false);
+        }
       }
       return next;
     });
@@ -277,6 +323,7 @@ export function App() {
       const next = !prev;
       if (next && typeof window !== 'undefined' && window.innerWidth < 1024) {
         setIsChatOpen(false);
+        setIsRoomPanelOpen(false);
       }
       return next;
     });
@@ -345,7 +392,6 @@ export function App() {
         roomCode={room.roomCode}
         role={room.role}
         connectionStatus={room.connectionStatus}
-        connectionInfo={room.connectionInfo}
         participants={participants}
         readingMode={readingMode}
         hasDocument={Boolean(room.activeDocument)}
@@ -353,19 +399,19 @@ export function App() {
         playlistLength={playlist.length}
         activeEditionIndex={activeEditionIndex}
         isEditionsOpen={isEditionsOpen}
+        isRoomPanelOpen={isRoomPanelOpen}
         canCopyProgressLink={Boolean(progressBookmark)}
-        wakeLockActive={room.wakeLock.locked}
         zoomScale={zoomScale}
         isChatOpen={isChatOpen}
         unreadChatCount={unreadChatCount}
         onLeave={handleLeaveRoom}
         onCopyInvite={handleCopyInvite}
         onCopyProgressLink={handleCopyProgressLink}
-        onRetryConnection={room.retryConnection}
         onModeChange={room.setReadingMode}
         onOpenDocumentPicker={() => setShowPickerModal(true)}
         onToggleEditions={handleToggleEditions}
         onToggleChat={handleToggleChat}
+        onToggleRoomPanel={handleToggleRoomPanel}
         onZoomIn={() => readerRef.current?.zoomIn()}
         onZoomOut={() => readerRef.current?.zoomOut()}
         onZoomReset={() => readerRef.current?.resetZoom()}
@@ -428,6 +474,28 @@ export function App() {
         </div>
       )}
 
+      {/* Aviso de moderação / mudança de liderança */}
+      {room.roomNotice && !progressToast && (
+        <button
+          id="room-notice-toast"
+          type="button"
+          onClick={room.dismissRoomNotice}
+          role="status"
+          className={`fixed top-16 inset-x-4 max-w-md mx-auto z-50 rounded-xl backdrop-blur-md border px-4 py-3 flex items-center justify-center gap-2 text-xs shadow-xl cursor-pointer transition-opacity ${
+            room.roomNotice.tone === 'amber'
+              ? 'bg-[#241c12]/96 border-[#e2a856]/40 text-[#fde68a]'
+              : room.roomNotice.tone === 'sage'
+                ? 'bg-[#122019]/96 border-[#4ade80]/35 text-[#bbf7d0]'
+                : 'bg-[#161920]/96 border-white/[0.14] text-[#e8eaef]'
+          }`}
+        >
+          {room.roomNotice.tone === 'amber' && (
+            <Crown className="h-3.5 w-3.5 text-[#e2a856] shrink-0" />
+          )}
+          <span className="leading-relaxed">{room.roomNotice.text}</span>
+        </button>
+      )}
+
       {/* Aviso discreto de reconexão / erro de rede */}
       {room.errorMessage && room.activeDocument && (
         <div className="fixed top-16 left-4 z-40 rounded-lg bg-[#1c1a14]/95 border border-[#e2a856]/30 px-3 py-2 text-[11px] text-[#e2a856] shadow-lg max-w-xs">
@@ -465,6 +533,18 @@ export function App() {
               <p className="font-mono text-3xl font-semibold tracking-wider text-[#f4f5f8]">
                 {room.roomCode}
               </p>
+              <div className="flex items-center justify-center pt-0.5">
+                {room.role === 'host' ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#e2a856]/14 border border-[#e2a856]/30 text-[11px] font-medium text-[#f3c677]">
+                    <Crown className="h-3 w-3 text-[#e2a856]" />
+                    Proprietário
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-white/[0.06] border border-white/[0.1] text-[11px] font-medium text-[#c7cdd9]">
+                    Leitor
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-[#8f96a6] break-all">{inviteUrl}</p>
             </div>
 
@@ -487,24 +567,43 @@ export function App() {
               </div>
             )}
 
-            <button
-              id="lobby-copy-invite-btn"
-              type="button"
-              onClick={() => void handleCopyInvite()}
-              className="w-full h-11 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] text-sm font-medium text-[#f4f5f8] flex items-center justify-center gap-2 transition-colors cursor-pointer"
-            >
-              {inviteCopied ? (
-                <>
-                  <Check className="h-4 w-4 text-[#4ade80]" />
-                  Link de convite copiado
-                </>
-              ) : (
-                <>
-                  <Copy className="h-4 w-4 text-[#e2a856]" />
-                  Convidar para sala
-                </>
-              )}
-            </button>
+            <div className="grid grid-cols-[1fr_auto] gap-2">
+              <button
+                id="lobby-copy-invite-btn"
+                type="button"
+                onClick={() => void handleCopyInvite()}
+                className="h-11 px-4 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] text-sm font-medium text-[#f4f5f8] flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                {inviteCopied ? (
+                  <>
+                    <Check className="h-4 w-4 text-[#4ade80]" />
+                    Link copiado
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-4 w-4 text-[#e2a856]" />
+                    Convidar para sala
+                  </>
+                )}
+              </button>
+              <button
+                id="lobby-copy-code-btn"
+                type="button"
+                onClick={() => void handleCopyRoomCode()}
+                title="Copiar código da sala"
+                aria-label="Copiar código da sala"
+                className="h-11 px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] text-xs font-medium text-[#c7cdd9] flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {codeCopied ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-[#4ade80]" />
+                    Copiado
+                  </>
+                ) : (
+                  'Copiar código'
+                )}
+              </button>
+            </div>
 
             <div className="h-px w-full bg-white/[0.07]" />
 
@@ -672,13 +771,56 @@ export function App() {
               </div>
             )}
 
-            <div className="pt-2 border-t border-white/[0.07] flex items-center justify-between text-[11px] text-[#8f96a6]">
-              <span>
-                {participants.length || 1}{' '}
-                {(participants.length || 1) === 1 ? 'participante' : 'participantes'}
+            <button
+              id="lobby-open-room-panel-btn"
+              type="button"
+              onClick={handleToggleRoomPanel}
+              className="w-full pt-3 border-t border-white/[0.07] flex items-center justify-between gap-2 text-left group cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex -space-x-1.5 shrink-0">
+                  {(participants.length > 0
+                    ? participants.slice(0, 3)
+                    : [
+                        {
+                          id: room.localUserId,
+                          nickname:
+                            room.nickname.trim() ||
+                            (room.role === 'host' ? 'Proprietário' : 'Leitor'),
+                          isHost: room.role === 'host',
+                        },
+                      ]
+                  ).map((p) => (
+                    <span
+                      key={p.id}
+                      className={`h-6 w-6 rounded-full border-2 border-[#161920] flex items-center justify-center font-mono text-[9px] font-semibold ${
+                        p.isHost
+                          ? 'bg-[#e2a856]/25 text-[#f3c677]'
+                          : 'bg-white/[0.12] text-[#e8eaef]'
+                      }`}
+                    >
+                      {p.nickname.trim().slice(0, 1).toUpperCase() || '?'}
+                    </span>
+                  ))}
+                  {participants.length > 3 && (
+                    <span className="h-6 w-6 rounded-full border-2 border-[#161920] bg-white/[0.08] flex items-center justify-center font-mono text-[9px] text-[#c7cdd9]">
+                      +{participants.length - 3}
+                    </span>
+                  )}
+                </div>
+                <span className="text-xs text-[#c7cdd9] truncate">
+                  {participants.length || 1}{' '}
+                  {(participants.length || 1) === 1 ? 'participante' : 'participantes'}
+                  {participants.length > 1
+                    ? ` • ${participants.map((p) => p.nickname).slice(0, 2).join(', ')}`
+                    : ''}
+                </span>
+              </div>
+              <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#e2a856] group-hover:text-[#f3c677] shrink-0">
+                Ver sala
+                <ChevronRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
               </span>
-              <span>Tempo real</span>
-            </div>
+            </button>
           </div>
         </main>
       )}
@@ -741,11 +883,14 @@ export function App() {
           lastTurnDirection={room.roomState?.lastTurnDirection ?? null}
           votingSummary={room.votingSummary}
           role={room.role}
+          playlistLength={playlist.length}
+          activeEditionIndex={activeEditionIndex}
           hasNextEdition={room.votingSummary.hasNextEdition}
           canCopyProgressLink={Boolean(progressBookmark)}
           onVote={room.toggleVote}
           onClearVote={room.clearVote}
           onNextEdition={() => void room.advanceToNextEdition()}
+          onToggleEditions={handleToggleEditions}
           onCopyProgressLink={handleCopyProgressLink}
           hudVisible={effectiveHudVisible}
           onToggleHud={() => setHudVisible((prev) => !prev)}
@@ -792,6 +937,45 @@ export function App() {
         disabled={chatDisabled}
         onSend={room.sendChatMessage}
         onClose={() => setIsChatOpen(false)}
+      />
+
+      {/* Painel profissional de informações, participantes e moderação da sala */}
+      <RoomPanel
+        open={isRoomPanelOpen}
+        roomCode={room.roomCode}
+        role={room.role}
+        localUserId={room.localUserId}
+        createdAt={room.roomState?.createdAt}
+        connectionStatus={room.connectionStatus}
+        connectionInfo={room.connectionInfo}
+        wakeLockActive={room.wakeLock.locked}
+        participants={participants}
+        kickedParticipants={room.roomState?.kickedParticipants ?? []}
+        votes={room.roomState?.votes ?? {}}
+        readingMode={readingMode}
+        activeDocument={room.activeDocument ?? room.roomState?.activeDocument ?? null}
+        sourceType={sourceType}
+        playlistLength={playlist.length}
+        activeEditionIndex={activeEditionIndex}
+        currentPage={currentPage}
+        canCopyProgressLink={Boolean(progressBookmark)}
+        onCopyCode={handleCopyRoomCode}
+        onCopyInvite={handleCopyInvite}
+        onCopyProgressLink={handleCopyProgressLink}
+        onOpenEditions={() => {
+          setIsRoomPanelOpen(false);
+          setIsEditionsOpen(true);
+        }}
+        onOpenDocumentPicker={() => {
+          setIsRoomPanelOpen(false);
+          setShowPickerModal(true);
+        }}
+        onRetryConnection={room.retryConnection}
+        onKickParticipant={room.kickParticipant}
+        onUnbanParticipant={room.unbanParticipant}
+        onTransferLeadership={room.transferLeadership}
+        onLeave={handleLeaveRoom}
+        onClose={() => setIsRoomPanelOpen(false)}
       />
 
       {/* Prévia discreta de nova mensagem quando o chat está fechado */}

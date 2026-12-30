@@ -756,4 +756,332 @@ describe('FirebaseRoomSession lifecycle', () => {
 
     session.destroy();
   });
+
+  it('uses record.hostId authoritatively and maps createdAt and kickedParticipants sorted newest-first', () => {
+    const shared = firebaseRoomToSharedState(
+      'DUO-4821',
+      room({
+        hostId: 'u-2',
+        createdAt: 1700000000000,
+        participants: {
+          'u-1': { name: 'Stale Host', isHost: true, ready: true, vote: null, joinedAt: 1 },
+          'u-2': { name: 'Real Host', isHost: false, ready: true, vote: null, joinedAt: 2 },
+        },
+        kicked: {
+          'k-1': { name: 'First', kickedAt: 100, kickedBy: 'u-2' },
+          'k-2': { name: 'Second', kickedAt: 200, kickedBy: 'u-2' },
+        },
+      }),
+    );
+
+    expect(shared.createdAt).toBe(1700000000000);
+    expect(shared.participants.map((p) => ({ id: p.id, isHost: p.isHost }))).toEqual([
+      { id: 'u-2', isHost: true },
+      { id: 'u-1', isHost: false },
+    ]);
+    expect(shared.kickedParticipants?.map((k) => k.id)).toEqual(['k-2', 'k-1']);
+  });
+
+  it('host can kick a guest, unban them, and cannot kick self; non-host cannot kick or unban', async () => {
+    mockSnapshots.set('rooms/DUO-4821', {
+      exists: () => true,
+      val: () =>
+        room({
+          hostId: 'u-host',
+          participants: {
+            'u-host': { name: 'Ana', isHost: true, ready: true, vote: null, joinedAt: 1 },
+            'u-guest': { name: 'Lucas', isHost: false, ready: true, vote: null, joinedAt: 2 },
+          },
+        }),
+    });
+
+    const hostSession = createFirebaseRoomSession({
+      roomCode: 'DUO-4821',
+      role: 'host',
+      nickname: 'Ana',
+      localUserId: 'u-host',
+      callbacks: { onStatusChange: vi.fn() },
+    });
+    hostSession.start();
+    await flushAsync();
+    emitValue('rooms/DUO-4821', mockSnapshots.get('rooms/DUO-4821')!.val());
+
+    const selfKick = await hostSession.kickParticipant('u-host');
+    expect(selfKick.ok).toBe(false);
+
+    mockUpdate.mockClear();
+    const kickRes = await hostSession.kickParticipant('u-guest');
+    expect(kickRes).toEqual({ ok: true, nickname: 'Lucas' });
+    expect(mockUpdate).toHaveBeenCalledWith(
+      { path: 'rooms/DUO-4821' },
+      expect.objectContaining({
+        'participants/u-guest': null,
+        'kicked/u-guest': expect.objectContaining({ name: 'Lucas', kickedBy: 'u-host' }),
+      }),
+    );
+
+    emitValue('rooms/DUO-4821', mockSnapshots.get('rooms/DUO-4821')!.val());
+    mockUpdate.mockClear();
+    const unbanRes = await hostSession.unbanParticipant('u-guest');
+    expect(unbanRes).toEqual({ ok: true, nickname: 'Lucas' });
+    expect(mockUpdate).toHaveBeenCalledWith(
+      { path: 'rooms/DUO-4821' },
+      expect.objectContaining({
+        'kicked/u-guest': null,
+      }),
+    );
+
+    const guestSession = createFirebaseRoomSession({
+      roomCode: 'DUO-4821',
+      role: 'guest',
+      nickname: 'Lucas',
+      localUserId: 'u-guest',
+      callbacks: { onStatusChange: vi.fn() },
+    });
+    guestSession.start();
+    await flushAsync();
+    emitValue('rooms/DUO-4821', mockSnapshots.get('rooms/DUO-4821')!.val());
+    mockUpdate.mockClear();
+
+    const guestKick = await guestSession.kickParticipant('u-host');
+    const guestUnban = await guestSession.unbanParticipant('u-host');
+    expect(guestKick.ok).toBe(false);
+    expect(guestUnban.ok).toBe(false);
+    expect(mockUpdate).not.toHaveBeenCalled();
+
+    guestSession.destroy();
+    hostSession.destroy();
+  });
+
+  it('ejects a kicked guest in real time, cancels onDisconnect, and blocks reconnect/presence restoration', async () => {
+    const existing = room({
+      hostId: 'u-host',
+      participants: {
+        'u-host': { name: 'Ana', isHost: true, ready: true, vote: null, joinedAt: 1 },
+      },
+    });
+    mockSnapshots.set('rooms/DUO-4821', {
+      exists: () => true,
+      val: () => existing,
+    });
+
+    const onKicked = vi.fn();
+    const guestSession = createFirebaseRoomSession({
+      roomCode: 'DUO-4821',
+      role: 'guest',
+      nickname: 'Lucas',
+      localUserId: 'u-guest',
+      callbacks: { onStatusChange: vi.fn(), onKicked },
+    });
+
+    guestSession.start();
+    await flushAsync();
+    emitValue('.info/connected', true);
+    mockOnDisconnectCancel.mockClear();
+    mockUpdate.mockClear();
+    mockSet.mockClear();
+    mockRemove.mockClear();
+
+    emitValue('rooms/DUO-4821', {
+      ...existing,
+      kicked: {
+        'u-guest': { name: 'Lucas', kickedAt: 50, kickedBy: 'u-host' },
+      },
+    });
+    await flushAsync();
+
+    expect(onKicked).toHaveBeenCalledTimes(1);
+    expect(onKicked).toHaveBeenCalledWith(expect.stringContaining('DUO-4821'));
+    expect(mockOnDisconnectCancel).toHaveBeenCalledTimes(1);
+
+    guestSession.reconnect();
+    guestSession.forceReconnect();
+    await flushAsync();
+    expect(mockUpdate).not.toHaveBeenCalled();
+    expect(mockSet).not.toHaveBeenCalled();
+
+    mockOnDisconnectCancel.mockClear();
+    guestSession.destroy();
+    await flushAsync();
+    expect(mockRemove).not.toHaveBeenCalled();
+  });
+
+  it('blocks kicked users from rejoining during bootstrapRoom on both guest and host paths', async () => {
+    mockSnapshots.set('rooms/DUO-4821', {
+      exists: () => true,
+      val: () =>
+        room({
+          hostId: 'u-host',
+          kicked: {
+            'u-banned': { name: 'Lucas', kickedAt: 100, kickedBy: 'u-host' },
+          },
+        }),
+    });
+
+    const guestOnKicked = vi.fn();
+    const guestSession = createFirebaseRoomSession({
+      roomCode: 'DUO-4821',
+      role: 'guest',
+      nickname: 'Lucas',
+      localUserId: 'u-banned',
+      callbacks: { onStatusChange: vi.fn(), onKicked: guestOnKicked },
+    });
+    guestSession.start();
+    await flushAsync();
+
+    expect(guestOnKicked).toHaveBeenCalledTimes(1);
+    expect(mockSet).not.toHaveBeenCalled();
+    expect(mockUpdate).not.toHaveBeenCalled();
+    guestSession.destroy();
+
+    const hostOnKicked = vi.fn();
+    const hostSession = createFirebaseRoomSession({
+      roomCode: 'DUO-4821',
+      role: 'host',
+      nickname: 'Lucas',
+      localUserId: 'u-banned',
+      callbacks: { onStatusChange: vi.fn(), onKicked: hostOnKicked },
+    });
+    hostSession.start();
+    await flushAsync();
+
+    expect(hostOnKicked).toHaveBeenCalledTimes(1);
+    expect(mockSet).not.toHaveBeenCalled();
+    expect(mockUpdate).not.toHaveBeenCalled();
+    hostSession.destroy();
+  });
+
+  it('transfers leadership live to another participant and updates roles, stale flags, presence, and observer notice', async () => {
+    const initial = room({
+      hostId: 'u-host',
+      participants: {
+        'u-host': { name: 'Ana', isHost: true, ready: true, vote: null, joinedAt: 1 },
+        'u-guest': { name: 'Lucas', isHost: false, ready: true, vote: null, joinedAt: 2 },
+        'u-third': { name: 'Bia', isHost: true, ready: true, vote: null, joinedAt: 3 },
+      },
+    });
+    mockSnapshots.set('rooms/DUO-4821', {
+      exists: () => true,
+      val: () => initial,
+    });
+
+    const hostRoleChange = vi.fn();
+    const guestRoleChange = vi.fn();
+    const thirdHostChanged = vi.fn();
+
+    const hostSession = createFirebaseRoomSession({
+      roomCode: 'DUO-4821',
+      role: 'host',
+      nickname: 'Ana',
+      localUserId: 'u-host',
+      callbacks: { onStatusChange: vi.fn(), onRoleChange: hostRoleChange },
+    });
+    const guestSession = createFirebaseRoomSession({
+      roomCode: 'DUO-4821',
+      role: 'guest',
+      nickname: 'Lucas',
+      localUserId: 'u-guest',
+      callbacks: { onStatusChange: vi.fn(), onRoleChange: guestRoleChange },
+    });
+    const thirdSession = createFirebaseRoomSession({
+      roomCode: 'DUO-4821',
+      role: 'guest',
+      nickname: 'Bia',
+      localUserId: 'u-third',
+      callbacks: { onStatusChange: vi.fn(), onHostChanged: thirdHostChanged },
+    });
+
+    hostSession.start();
+    guestSession.start();
+    thirdSession.start();
+    await flushAsync();
+    emitValue('rooms/DUO-4821', mockSnapshots.get('rooms/DUO-4821')!.val());
+
+    expect((await guestSession.transferLeadership('u-third')).ok).toBe(false);
+    expect((await hostSession.transferLeadership('u-host')).ok).toBe(false);
+    expect((await hostSession.transferLeadership('u-missing')).ok).toBe(false);
+
+    mockUpdate.mockClear();
+    const transferRes = await hostSession.transferLeadership('u-guest');
+    expect(transferRes).toEqual({ ok: true, nickname: 'Lucas' });
+    expect(mockUpdate).toHaveBeenCalledWith(
+      { path: 'rooms/DUO-4821' },
+      expect.objectContaining({
+        hostId: 'u-guest',
+        'participants/u-host/isHost': false,
+        'participants/u-guest/isHost': true,
+        'participants/u-third/isHost': false,
+      }),
+    );
+
+    emitValue('rooms/DUO-4821', mockSnapshots.get('rooms/DUO-4821')!.val());
+    expect(hostSession.role).toBe('guest');
+    expect(guestSession.role).toBe('host');
+    expect(hostRoleChange).toHaveBeenCalledWith(
+      'guest',
+      expect.objectContaining({ previousHostId: 'u-host', newHostId: 'u-guest', newHostName: 'Lucas' }),
+    );
+    expect(guestRoleChange).toHaveBeenCalledWith(
+      'host',
+      expect.objectContaining({ previousHostId: 'u-host', newHostId: 'u-guest', newHostName: 'Lucas' }),
+    );
+    expect(thirdHostChanged).toHaveBeenCalledWith(
+      expect.objectContaining({ previousHostId: 'u-host', newHostId: 'u-guest', newHostName: 'Lucas' }),
+    );
+
+    // Ensure reconnect presence writes updated isHost value
+    emitValue('.info/connected', false);
+    mockUpdate.mockClear();
+    emitValue('.info/connected', true);
+    await flushAsync();
+    expect(mockUpdate).toHaveBeenCalledWith(
+      { path: 'rooms/DUO-4821/participants/u-guest' },
+      expect.objectContaining({ isHost: true }),
+    );
+    expect(mockUpdate).toHaveBeenCalledWith(
+      { path: 'rooms/DUO-4821/participants/u-host' },
+      expect.objectContaining({ isHost: false }),
+    );
+
+    hostSession.destroy();
+    guestSession.destroy();
+    thirdSession.destroy();
+  });
+
+  it('resolves unanimous page turn automatically when a non-voting participant is kicked', async () => {
+    mockSnapshots.set('rooms/DUO-4821', {
+      exists: () => true,
+      val: () =>
+        room({
+          hostId: 'u-host',
+          currentPage: 1,
+          totalPages: 10,
+          participants: {
+            'u-host': { name: 'Ana', isHost: true, ready: true, vote: 'next', joinedAt: 1 },
+            'u-guest': { name: 'Lucas', isHost: false, ready: true, vote: null, joinedAt: 2 },
+          },
+        }),
+    });
+
+    const hostSession = createFirebaseRoomSession({
+      roomCode: 'DUO-4821',
+      role: 'host',
+      nickname: 'Ana',
+      localUserId: 'u-host',
+      callbacks: { onStatusChange: vi.fn() },
+    });
+    hostSession.start();
+    await flushAsync();
+    emitValue('rooms/DUO-4821', mockSnapshots.get('rooms/DUO-4821')!.val());
+
+    await hostSession.kickParticipant('u-guest');
+    emitValue('rooms/DUO-4821', mockSnapshots.get('rooms/DUO-4821')!.val());
+    await flushAsync();
+
+    const updated = mockSnapshots.get('rooms/DUO-4821')?.val() as FirebaseRoomRecord;
+    expect(updated.currentPage).toBe(2);
+    expect(updated.participants?.['u-host']?.vote).toBeNull();
+
+    hostSession.destroy();
+  });
 });

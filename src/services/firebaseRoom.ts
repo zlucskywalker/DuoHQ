@@ -27,6 +27,8 @@ import type {
   FirebaseParticipantRecord,
   FirebaseRoomRecord,
   FirebaseRoomSource,
+  HostChangeInfo,
+  KickedParticipant,
   Participant,
   PlaylistItem,
   ReadingMode,
@@ -282,20 +284,42 @@ export function firebaseRoomToSharedState(
   const normalizedCode = normalizeRoomCode(roomCode);
   const participantEntries = getParticipantEntries(record.participants);
 
+  const isParticipantHost = (id: string, p: FirebaseParticipantRecord): boolean =>
+    record.hostId ? id === record.hostId : Boolean(p.isHost);
+
   participantEntries.sort(([idA, a], [idB, b]) => {
-    const aIsHost = a.isHost || idA === record.hostId;
-    const bIsHost = b.isHost || idB === record.hostId;
+    const aIsHost = isParticipantHost(idA, a);
+    const bIsHost = isParticipantHost(idB, b);
     if (aIsHost !== bIsHost) return aIsHost ? -1 : 1;
     return (a.joinedAt ?? 0) - (b.joinedAt ?? 0);
   });
 
-  const participants: Participant[] = participantEntries.map(([id, p]) => ({
-    id,
-    nickname: (p.name || (p.isHost ? 'Proprietário' : 'Leitor')).trim(),
-    isHost: Boolean(p.isHost || id === record.hostId),
-    documentStatus: p.ready === false ? 'downloading' : 'ready',
-    connectedAt: p.joinedAt ?? record.createdAt ?? 0,
-  }));
+  const participants: Participant[] = participantEntries.map(([id, p]) => {
+    const isHost = isParticipantHost(id, p);
+    return {
+      id,
+      nickname: (p.name || (isHost ? 'Proprietário' : 'Leitor')).trim(),
+      isHost,
+      documentStatus: p.ready === false ? 'downloading' : 'ready',
+      connectedAt: p.joinedAt ?? record.createdAt ?? 0,
+    };
+  });
+
+  const kickedParticipants: KickedParticipant[] =
+    record.kicked && typeof record.kicked === 'object'
+      ? Object.entries(record.kicked)
+          .filter(
+            (entry): entry is [string, NonNullable<FirebaseRoomRecord['kicked']>[string]] =>
+              Boolean(entry[1] && typeof entry[1] === 'object'),
+          )
+          .map(([id, k]) => ({
+            id,
+            nickname: (k.name || 'Leitor').trim(),
+            kickedAt: k.kickedAt ?? 0,
+            kickedBy: k.kickedBy ?? '',
+          }))
+          .sort((a, b) => b.kickedAt - a.kickedAt)
+      : [];
 
   const votes: Record<string, VoteDirection | null> = {};
   for (const [id, p] of participantEntries) {
@@ -356,7 +380,9 @@ export function firebaseRoomToSharedState(
   return {
     roomCode: normalizedCode,
     hostId: record.hostId,
+    createdAt: record.createdAt,
     participants,
+    kickedParticipants,
     activeDocument,
     sourceType: source?.type,
     driveFolderId: source?.type === 'drive-folder' ? source.driveFolderId : undefined,
@@ -394,6 +420,9 @@ export interface FirebaseRoomSessionCallbacks {
   onBootstrapComplete?: (existingHasSource: boolean) => void;
   onStateSync?: (state: SharedRoomState) => void;
   onChatMessages?: (messages: ChatMessage[]) => void;
+  onRoleChange?: (newRole: RoomRole, info: HostChangeInfo) => void;
+  onHostChanged?: (info: HostChangeInfo) => void;
+  onKicked?: (reason: string) => void;
 }
 
 export interface FirebaseRoomSessionOptions {
@@ -414,15 +443,16 @@ export interface SetDocumentSourceParams {
 
 export class FirebaseRoomSession {
   readonly roomCode: string;
-  readonly role: RoomRole;
   readonly localUserId: string;
 
+  private currentRole: RoomRole;
   private readonly nickname: string;
   private readonly callbacks: FirebaseRoomSessionCallbacks;
   private db: Database | null = null;
   private unsubscribers: Unsubscribe[] = [];
   private connectionTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
   private destroyed = false;
+  private kicked = false;
   private started = false;
   private hasJoinedRoom = false;
   private isCurrentlyConnected = false;
@@ -434,9 +464,13 @@ export class FirebaseRoomSession {
   private presenceNeedsSync = false;
   private connectionInfo: FirebaseConnectionState;
 
+  get role(): RoomRole {
+    return this.currentRole;
+  }
+
   constructor(options: FirebaseRoomSessionOptions) {
     this.roomCode = normalizeRoomCode(options.roomCode);
-    this.role = options.role;
+    this.currentRole = options.role;
     this.nickname = options.nickname.trim() || (options.role === 'host' ? 'Proprietário' : 'Leitor');
     this.localUserId = options.localUserId;
     this.callbacks = options.callbacks;
@@ -493,7 +527,15 @@ export class FirebaseRoomSession {
   }
 
   private async ensurePresence(): Promise<void> {
-    if (this.destroyed || !this.hasJoinedRoom || !this.lastKnownRoom) return;
+    if (
+      this.destroyed ||
+      this.kicked ||
+      !this.hasJoinedRoom ||
+      !this.lastKnownRoom ||
+      this.lastKnownRoom.kicked?.[this.localUserId]
+    ) {
+      return;
+    }
     const participantRef = this.getParticipantRef();
     if (!participantRef) return;
 
@@ -502,7 +544,7 @@ export class FirebaseRoomSession {
       participantRef,
       stripUndefinedDeep({
         name: this.nickname,
-        isHost: this.role === 'host',
+        isHost: this.currentRole === 'host',
         ready: this.localReady,
         joinedAt: this.localJoinedAt,
       }),
@@ -648,7 +690,23 @@ export class FirebaseRoomSession {
       if (this.destroyed) return;
 
       const now = Date.now();
-      if (this.role === 'host') {
+      if (snapshot.exists()) {
+        const existingCheck = snapshot.val() as FirebaseRoomRecord;
+        if (existingCheck?.kicked?.[this.localUserId]) {
+          this.kicked = true;
+          this.clearTimeoutTimer();
+          const msg = `Você foi removido da sala ${this.roomCode} pelo Proprietário e não pode entrar novamente.`;
+          this.emitConnectionInfo({
+            connected: false,
+            phaseLabel: 'Acesso removido',
+            lastError: msg,
+          });
+          this.callbacks.onKicked?.(msg);
+          return;
+        }
+      }
+
+      if (this.currentRole === 'host') {
         if (!snapshot.exists()) {
           this.localJoinedAt = now;
           this.localReady = true;
@@ -785,7 +843,7 @@ export class FirebaseRoomSession {
       (snap) => {
         if (this.destroyed) return;
         if (!snap.exists()) {
-          if (this.role === 'guest') {
+          if (this.currentRole === 'guest') {
             this.hasJoinedRoom = false;
             this.lastKnownRoom = null;
             this.callbacks.onRoomNotFound?.();
@@ -802,7 +860,52 @@ export class FirebaseRoomSession {
           return;
         }
         const record = snap.val() as FirebaseRoomRecord;
+        if (record.kicked?.[this.localUserId] && record.hostId !== this.localUserId) {
+          this.kicked = true;
+          this.hasJoinedRoom = false;
+          this.lastKnownRoom = record;
+          this.cleanupListeners();
+          const participantRef = this.getParticipantRef();
+          if (participantRef) {
+            void onDisconnect(participantRef)
+              .cancel()
+              .catch(() => {
+                // ignore
+              });
+          }
+          const msg = `Você foi removido da sala ${this.roomCode} pelo Proprietário.`;
+          this.emitConnectionInfo({
+            connected: false,
+            phaseLabel: 'Removido da sala',
+            lastError: msg,
+          });
+          this.callbacks.onKicked?.(msg);
+          return;
+        }
+
+        const previousHostId = this.lastKnownRoom?.hostId ?? null;
         this.lastKnownRoom = record;
+
+        if (record.hostId) {
+          const derivedRole: RoomRole =
+            record.hostId === this.localUserId ? 'host' : 'guest';
+          const newHostName = record.participants?.[record.hostId]?.name;
+          if (derivedRole !== this.currentRole) {
+            this.currentRole = derivedRole;
+            this.callbacks.onRoleChange?.(derivedRole, {
+              previousHostId,
+              newHostId: record.hostId,
+              newHostName,
+            });
+          } else if (previousHostId && previousHostId !== record.hostId) {
+            this.callbacks.onHostChanged?.({
+              previousHostId,
+              newHostId: record.hostId,
+              newHostName,
+            });
+          }
+        }
+
         const shared = firebaseRoomToSharedState(this.roomCode, record);
         this.callbacks.onStateSync?.(shared);
         this.callbacks.onChatMessages?.(firebaseMessagesToList(record.messages));
@@ -883,7 +986,7 @@ export class FirebaseRoomSession {
     if (!hasLocal) {
       patch[`participants/${this.localUserId}`] = stripUndefinedDeep({
         name: this.nickname,
-        isHost: this.role === 'host',
+        isHost: this.currentRole === 'host',
         ready: true,
         vote: null,
         joinedAt: this.localJoinedAt,
@@ -1067,8 +1170,112 @@ export class FirebaseRoomSession {
     await set(newMsgRef, message);
   }
 
+  async kickParticipant(
+    targetUserId: string,
+  ): Promise<{ ok: boolean; nickname?: string; error?: string }> {
+    const roomRef = this.getRoomRef();
+    const cleanedTargetId = targetUserId.trim();
+    if (!roomRef || this.destroyed || this.kicked) {
+      return { ok: false, error: 'Sessão indisponível no momento.' };
+    }
+    if (
+      this.currentRole !== 'host' ||
+      this.lastKnownRoom?.hostId !== this.localUserId
+    ) {
+      return { ok: false, error: 'Apenas o Proprietário pode expulsar participantes.' };
+    }
+    if (!cleanedTargetId || cleanedTargetId === this.localUserId) {
+      return { ok: false, error: 'Não é possível expulsar você mesmo.' };
+    }
+    const target = this.lastKnownRoom?.participants?.[cleanedTargetId];
+    if (!target) {
+      return { ok: false, error: 'Participante não encontrado na sala.' };
+    }
+
+    const targetName = (target.name || 'Leitor').trim();
+    const now = Date.now();
+    await update(roomRef, {
+      [`participants/${cleanedTargetId}`]: null,
+      [`kicked/${cleanedTargetId}`]: {
+        name: targetName,
+        kickedAt: now,
+        kickedBy: this.localUserId,
+      },
+      updatedAt: now,
+    });
+    return { ok: true, nickname: targetName };
+  }
+
+  async unbanParticipant(
+    targetUserId: string,
+  ): Promise<{ ok: boolean; nickname?: string; error?: string }> {
+    const roomRef = this.getRoomRef();
+    const cleanedTargetId = targetUserId.trim();
+    if (!roomRef || this.destroyed || this.kicked) {
+      return { ok: false, error: 'Sessão indisponível no momento.' };
+    }
+    if (
+      this.currentRole !== 'host' ||
+      this.lastKnownRoom?.hostId !== this.localUserId
+    ) {
+      return { ok: false, error: 'Apenas o Proprietário pode desbloquear participantes.' };
+    }
+    if (!cleanedTargetId) {
+      return { ok: false, error: 'Participante inválido.' };
+    }
+    const entry = this.lastKnownRoom?.kicked?.[cleanedTargetId];
+    if (!entry) {
+      return { ok: false, error: 'Registro não encontrado na lista de removidos.' };
+    }
+
+    await update(roomRef, {
+      [`kicked/${cleanedTargetId}`]: null,
+      updatedAt: Date.now(),
+    });
+    return { ok: true, nickname: (entry.name || 'Leitor').trim() };
+  }
+
+  async transferLeadership(
+    targetUserId: string,
+  ): Promise<{ ok: boolean; nickname?: string; error?: string }> {
+    const roomRef = this.getRoomRef();
+    const cleanedTargetId = targetUserId.trim();
+    if (!roomRef || this.destroyed || this.kicked) {
+      return { ok: false, error: 'Sessão indisponível no momento.' };
+    }
+    if (
+      this.currentRole !== 'host' ||
+      this.lastKnownRoom?.hostId !== this.localUserId
+    ) {
+      return { ok: false, error: 'Apenas o Proprietário pode transferir a liderança.' };
+    }
+    if (!cleanedTargetId || cleanedTargetId === this.localUserId) {
+      return { ok: false, error: 'Escolha outro participante para receber a liderança.' };
+    }
+    const target = this.lastKnownRoom?.participants?.[cleanedTargetId];
+    if (!target) {
+      return { ok: false, error: 'Participante não encontrado na sala.' };
+    }
+
+    const targetName = (target.name || 'Leitor').trim();
+    const now = Date.now();
+    const patch: Record<string, unknown> = {
+      hostId: cleanedTargetId,
+      [`participants/${this.localUserId}/isHost`]: false,
+      [`participants/${cleanedTargetId}/isHost`]: true,
+      updatedAt: now,
+    };
+    for (const [uid, p] of getParticipantEntries(this.lastKnownRoom?.participants)) {
+      if (uid !== cleanedTargetId && uid !== this.localUserId && p.isHost) {
+        patch[`participants/${uid}/isHost`] = false;
+      }
+    }
+    await update(roomRef, patch);
+    return { ok: true, nickname: targetName };
+  }
+
   reconnect(): void {
-    if (this.destroyed || !this.db) return;
+    if (this.destroyed || this.kicked || !this.db) return;
     try {
       goOnline(this.db);
     } catch {
@@ -1087,7 +1294,7 @@ export class FirebaseRoomSession {
         participantRef &&
         existing &&
         existing.name === this.nickname &&
-        existing.isHost === (this.role === 'host') &&
+        existing.isHost === (this.currentRole === 'host') &&
         existing.ready === this.localReady
       ) {
         void onDisconnect(participantRef)
@@ -1105,7 +1312,7 @@ export class FirebaseRoomSession {
   }
 
   forceReconnect(): void {
-    if (this.destroyed) return;
+    if (this.destroyed || this.kicked) return;
     this.cleanupListeners();
     this.started = false;
     this.start();
@@ -1123,9 +1330,11 @@ export class FirebaseRoomSession {
         .catch(() => {
           // ignore
         });
-      void remove(participantRef).catch(() => {
-        // ignore
-      });
+      if (!this.kicked) {
+        void remove(participantRef).catch(() => {
+          // ignore
+        });
+      }
     }
   }
 }

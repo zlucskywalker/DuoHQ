@@ -66,6 +66,11 @@ export interface LoadDriveOptions {
   initialPage?: number;
 }
 
+export interface RoomNotice {
+  text: string;
+  tone: 'amber' | 'sage' | 'neutral';
+}
+
 function loadInitialNickname(): string {
   try {
     const saved = window.localStorage.getItem(NICKNAME_STORAGE_KEY);
@@ -135,12 +140,15 @@ export function useReadingRoom() {
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [roomNotFound, setRoomNotFound] = useState(false);
   const [pendingLocalResume, setPendingLocalResume] = useState<PendingLocalResume | null>(null);
+  const [roomNotice, setRoomNotice] = useState<RoomNotice | null>(null);
+  const [wasKicked, setWasKicked] = useState(false);
 
   const roleRef = useRef<RoomRole | null>(null);
   const roomCodeRef = useRef<string>('');
   const sessionRef = useRef<FirebaseRoomSession | null>(null);
   const roomStateRef = useRef<SharedRoomState | null>(null);
   const activeDocRef = useRef<ParsedDocument | null>(null);
+  const roomNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const localPlaylistFilesRef = useRef<File[]>([]);
   const hostDriveFolderRef = useRef<{
     folderId: string;
@@ -268,7 +276,7 @@ export function useReadingRoom() {
         }),
       );
     }
-  }, [activeDocument?.id, roomState]);
+  }, [activeDocument?.id, roomState, role]);
 
   const cancelPendingDriveDownload = useCallback(() => {
     if (driveAbortRef.current) {
@@ -308,9 +316,35 @@ export function useReadingRoom() {
     setActiveDocument(nextDoc);
   }, []);
 
+  const dismissRoomNotice = useCallback(() => {
+    if (roomNoticeTimerRef.current !== null) {
+      globalThis.clearTimeout(roomNoticeTimerRef.current);
+      roomNoticeTimerRef.current = null;
+    }
+    setRoomNotice(null);
+  }, []);
+
+  const showRoomNotice = useCallback(
+    (text: string, tone: RoomNotice['tone'] = 'neutral') => {
+      if (roomNoticeTimerRef.current !== null) {
+        globalThis.clearTimeout(roomNoticeTimerRef.current);
+      }
+      setRoomNotice({ text, tone });
+      roomNoticeTimerRef.current = globalThis.setTimeout(() => {
+        roomNoticeTimerRef.current = null;
+        setRoomNotice(null);
+      }, 4200);
+    },
+    [],
+  );
+
   const teardownRoom = useCallback(() => {
     cancelPendingDriveDownload();
     cancelPendingFileTransfer();
+    if (roomNoticeTimerRef.current !== null) {
+      globalThis.clearTimeout(roomNoticeTimerRef.current);
+      roomNoticeTimerRef.current = null;
+    }
     if (sessionRef.current) {
       sessionRef.current.destroy();
       sessionRef.current = null;
@@ -338,6 +372,7 @@ export function useReadingRoom() {
     setChatMessages([]);
     setRoomNotFound(false);
     setPendingLocalResume(null);
+    setRoomNotice(null);
     setConnectionInfo({
       localUserId: localUserIdRef.current,
       connected: false,
@@ -1106,6 +1141,13 @@ export function useReadingRoom() {
         });
       }
 
+      if (currentState?.sourceType === 'local-sync') {
+        setDocumentError(
+          'Estes arquivos locais estão no dispositivo do Proprietário anterior. Clique em "Arquivo" para abrir novos arquivos do seu dispositivo ou do Google Drive.',
+        );
+        return false;
+      }
+
       return false;
     },
     [
@@ -1159,6 +1201,7 @@ export function useReadingRoom() {
       roomCodeRef.current = normalized;
       setRole(nextRole);
       setRoomCode(normalized);
+      setWasKicked(false);
       setErrorMessage(null);
       setDocumentError(null);
       setRoomNotFound(false);
@@ -1199,6 +1242,53 @@ export function useReadingRoom() {
           },
           onRoomNotFound() {
             setRoomNotFound(true);
+          },
+          onRoleChange(newRole, info) {
+            roleRef.current = newRole;
+            setRole(newRole);
+            const activeCode = roomCodeRef.current;
+            const current = roomStateRef.current;
+            if (newRole === 'host') {
+              if (activeCode) {
+                const doc = current?.activeDocument;
+                setSavedHostedRooms(
+                  saveHostedRoom({
+                    roomCode: activeCode,
+                    lastPage: current?.currentPage ?? 1,
+                    activeEditionIndex: current?.activeEditionIndex ?? 0,
+                    driveFolderId: current?.driveFolderId ?? null,
+                    driveFolderName: current?.driveFolderName ?? null,
+                    driveDocument:
+                      doc?.source === 'drive' && doc.driveFileId
+                        ? {
+                            fileId: doc.driveFileId,
+                            fileName: doc.name,
+                            mimeType: doc.mimeType,
+                            size: doc.sizeBytes,
+                            totalPages: doc.totalPages,
+                          }
+                        : undefined,
+                  }),
+                );
+              }
+              showRoomNotice('Você agora é o Proprietário da sala!', 'amber');
+            } else {
+              if (activeCode) {
+                setSavedHostedRooms(removeHostedRoom(activeCode));
+              }
+              const targetName = info.newHostName?.trim() || 'outro participante';
+              showRoomNotice(`Liderança transferida para ${targetName}.`, 'neutral');
+            }
+          },
+          onHostChanged(info) {
+            const targetName = info.newHostName?.trim() || 'outro participante';
+            showRoomNotice(`${targetName} agora é o Proprietário da sala.`, 'neutral');
+          },
+          onKicked(reason) {
+            teardownRoom();
+            syncBrowserUrl({});
+            setWasKicked(true);
+            setErrorMessage(reason);
           },
           onBootstrapComplete(existingHasSource) {
             if (
@@ -1355,6 +1445,7 @@ export function useReadingRoom() {
       loadFromGoogleDrive,
       nickname,
       replaceActiveDocument,
+      showRoomNotice,
       teardownRoom,
       uploadAndOpenHostLocalFile,
     ],
@@ -1407,6 +1498,7 @@ export function useReadingRoom() {
     const wasHost = roleRef.current === 'host';
     const leavingCode = roomCodeRef.current;
     teardownRoom();
+    setWasKicked(false);
     if (wasHost && leavingCode) {
       void clearRoomSharedFiles(leavingCode).catch(() => {
         // ignore cleanup failure
@@ -1538,6 +1630,74 @@ export function useReadingRoom() {
     void sessionRef.current?.sendChatMessage(rawText);
   }, []);
 
+  const kickParticipant = useCallback(
+    async (targetUserId: string): Promise<boolean> => {
+      const session = sessionRef.current;
+      if (!session) return false;
+      try {
+        const res = await session.kickParticipant(targetUserId);
+        if (res.ok) {
+          showRoomNotice(
+            `${res.nickname || 'Participante'} foi removido da sala.`,
+            'neutral',
+          );
+          return true;
+        }
+        if (res.error) setErrorMessage(res.error);
+        return false;
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Não foi possível expulsar o participante.',
+        );
+        return false;
+      }
+    },
+    [showRoomNotice],
+  );
+
+  const unbanParticipant = useCallback(
+    async (targetUserId: string): Promise<boolean> => {
+      const session = sessionRef.current;
+      if (!session) return false;
+      try {
+        const res = await session.unbanParticipant(targetUserId);
+        if (res.ok) {
+          showRoomNotice(
+            `${res.nickname || 'Participante'} pode entrar na sala novamente.`,
+            'sage',
+          );
+          return true;
+        }
+        if (res.error) setErrorMessage(res.error);
+        return false;
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Não foi possível liberar o participante.',
+        );
+        return false;
+      }
+    },
+    [showRoomNotice],
+  );
+
+  const transferLeadership = useCallback(async (targetUserId: string): Promise<boolean> => {
+    const session = sessionRef.current;
+    if (!session) return false;
+    try {
+      const res = await session.transferLeadership(targetUserId);
+      if (res.ok) {
+        return true;
+      }
+      if (res.error) setErrorMessage(res.error);
+      return false;
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Não foi possível transferir a liderança.',
+      );
+      return false;
+    }
+  }, []);
+
   const retryConnection = useCallback(() => {
     setErrorMessage(null);
     setRoomNotFound(false);
@@ -1573,6 +1733,10 @@ export function useReadingRoom() {
     return () => {
       cancelPendingDriveDownload();
       cancelPendingFileTransfer();
+      if (roomNoticeTimerRef.current !== null) {
+        globalThis.clearTimeout(roomNoticeTimerRef.current);
+        roomNoticeTimerRef.current = null;
+      }
       if (sessionRef.current) {
         sessionRef.current.destroy();
         sessionRef.current = null;
@@ -1628,6 +1792,9 @@ export function useReadingRoom() {
     chatMessages,
     roomNotFound,
     pendingLocalResume,
+    roomNotice,
+    dismissRoomNotice,
+    wasKicked,
     createRoom,
     createRoomAndResumeDrive,
     reopenHostRoom,
@@ -1650,5 +1817,8 @@ export function useReadingRoom() {
     setReadingMode,
     jumpToPage,
     sendChatMessage,
+    kickParticipant,
+    unbanParticipant,
+    transferLeadership,
   };
 }

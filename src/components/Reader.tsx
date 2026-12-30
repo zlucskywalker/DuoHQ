@@ -11,7 +11,7 @@ import {
   TransformWrapper,
   type ReactZoomPanPinchContentRef,
 } from 'react-zoom-pan-pinch';
-import { ArrowRight, Bookmark, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
+import { ArrowRight, Bookmark, ChevronLeft, ChevronRight, ListOrdered, RotateCcw } from 'lucide-react';
 import type { ParsedDocument } from '@/services/parsers';
 import type { RoomRole, VoteDirection, VotingSummary } from '@/types/room';
 import { classifyTapZone, isShortTap } from '@/utils/gestureMath';
@@ -29,11 +29,14 @@ interface ReaderProps {
   lastTurnDirection: VoteDirection | null;
   votingSummary: VotingSummary;
   role: RoomRole;
+  playlistLength?: number;
+  activeEditionIndex?: number;
   hasNextEdition?: boolean;
   canCopyProgressLink?: boolean;
   onVote: (direction: VoteDirection) => void;
   onClearVote: () => void;
   onNextEdition?: () => void;
+  onToggleEditions?: () => void;
   onCopyProgressLink?: () => void;
   hudVisible?: boolean;
   onToggleHud: () => void;
@@ -48,11 +51,14 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
     lastTurnDirection,
     votingSummary,
     role,
+    playlistLength = 0,
+    activeEditionIndex = 0,
     hasNextEdition = false,
     canCopyProgressLink = false,
     onVote,
     onClearVote,
     onNextEdition,
+    onToggleEditions,
     onCopyProgressLink,
     hudVisible = true,
     onToggleHud,
@@ -589,23 +595,55 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
           </div>
         )}
 
-      {/* Pílula compacta inferior: contador de votação, página, marcador mobile e resetar zoom */}
+      {/* Pílula compacta inferior: edições mobile, contador de página, nome discreto, votação e resetar zoom */}
       <div className="pointer-events-none fixed bottom-4 inset-x-0 z-30 flex items-center justify-center px-4 safe-bottom">
         <div
           onPointerDown={(e) => e.stopPropagation()}
           onPointerUp={(e) => e.stopPropagation()}
-          className="pointer-events-auto flex items-center gap-2 rounded-full backdrop-blur-md bg-[#0f1115]/82 border border-white/[0.09] px-3.5 py-1.5 shadow-lg"
+          className="pointer-events-auto flex items-center gap-2 rounded-full backdrop-blur-md bg-[#0f1115]/84 border border-white/[0.09] px-3.5 py-1.5 shadow-lg max-w-full"
         >
-          <span className="font-mono text-xs text-[#c7cdd9]">
+          {playlistLength > 1 && onToggleEditions && (
+            <>
+              <button
+                id="mobile-editions-pill-btn"
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleEditions();
+                }}
+                aria-label="Abrir lista de edições"
+                title="Edições da sala"
+                className="sm:hidden inline-flex items-center gap-1 font-mono text-[11px] font-medium text-[#e2a856] hover:text-[#f3c677] transition-colors cursor-pointer shrink-0"
+              >
+                <ListOrdered className="h-3.5 w-3.5" />
+                Ed. {activeEditionIndex + 1}/{playlistLength}
+              </button>
+              <span className="sm:hidden h-3 w-px bg-white/[0.14] shrink-0" />
+            </>
+          )}
+
+          <span className="font-mono text-xs text-[#c7cdd9] whitespace-nowrap shrink-0">
             {currentPage} / {parsedDoc.totalPages}
           </span>
 
+          {hudVisible && !statusBadgeText && scale <= 1.08 && playlistLength <= 1 && (
+            <>
+              <span className="sm:hidden h-3 w-px bg-white/[0.14] shrink-0" />
+              <span
+                className="sm:hidden max-w-[125px] truncate text-[11px] text-[#8f96a6]"
+                title={parsedDoc.name}
+              >
+                {parsedDoc.name}
+              </span>
+            </>
+          )}
+
           {statusBadgeText && (
             <>
-              <span className="h-3 w-px bg-white/[0.14]" />
+              <span className="h-3 w-px bg-white/[0.14] shrink-0" />
               <span
                 id="voting-status-pill"
-                className={`font-mono text-[11px] font-medium ${
+                className={`font-mono text-[11px] font-medium whitespace-nowrap ${
                   statusTone === 'sage'
                     ? 'text-[#4ade80]'
                     : statusTone === 'split'
@@ -620,7 +658,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
 
           {canCopyProgressLink && onCopyProgressLink && (
             <>
-              <span className="sm:hidden h-3 w-px bg-white/[0.14]" />
+              <span className="sm:hidden h-3 w-px bg-white/[0.14] shrink-0" />
               <button
                 id="mobile-copy-progress-btn"
                 type="button"
@@ -630,7 +668,7 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
                 }}
                 aria-label="Copiar link de onde paramos"
                 title="Copiar link de onde paramos"
-                className="sm:hidden inline-flex items-center justify-center text-[#e2a856] hover:text-[#f3c677] transition-colors cursor-pointer"
+                className="sm:hidden inline-flex items-center justify-center text-[#e2a856] hover:text-[#f3c677] transition-colors cursor-pointer shrink-0"
               >
                 <Bookmark className="h-3.5 w-3.5" />
               </button>
@@ -639,11 +677,11 @@ export const Reader = forwardRef<ReaderHandle, ReaderProps>(function Reader(
 
           {scale > 1.08 && (
             <>
-              <span className="h-3 w-px bg-white/[0.14]" />
+              <span className="h-3 w-px bg-white/[0.14] shrink-0" />
               <button
                 type="button"
                 onClick={() => void transformRef.current?.resetTransform(200, 'easeOut')}
-                className="inline-flex items-center gap-1 font-mono text-[11px] text-[#e8eaef] hover:text-[#e2a856] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 font-mono text-[11px] text-[#e8eaef] hover:text-[#e2a856] transition-colors cursor-pointer shrink-0"
                 title="Resetar zoom local"
               >
                 {scale.toFixed(1)}x
